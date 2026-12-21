@@ -1,0 +1,172 @@
+import Foundation
+
+@MainActor
+final class EmbyService {
+    private(set) var base: URL?
+    private(set) var userID = ""
+    private var token = ""
+    private let deviceID = UUID().uuidString
+    var connected: Bool { base != nil && !token.isEmpty }
+
+    private func endpoint(_ path: String, _ query: [URLQueryItem] = []) throws -> URL {
+        guard let base, var parts = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            throw ClientError.message("Server non collegato.")
+        }
+        parts.path = base.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).isEmpty
+            ? "/" + path : base.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).withLeadingSlash + "/" + path
+        if !query.isEmpty { parts.queryItems = query }
+        guard let url = parts.url else { throw ClientError.message("Indirizzo non valido.") }
+        return url
+    }
+
+    private func request(_ url: URL, body: [String: Any]? = nil) throws -> URLRequest {
+        var req = URLRequest(url: url)
+        req.setValue("Emby Client=\"Loona\", Device=\"Mac\", DeviceId=\"\(deviceID)\", Version=\"0.1.0\"", forHTTPHeaderField: "X-Emby-Authorization")
+        if !token.isEmpty { req.setValue(token, forHTTPHeaderField: "X-Emby-Token") }
+        if let body {
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        return req
+    }
+
+    private func send(_ url: URL, body: [String: Any]? = nil) async throws -> Data {
+        let (data, response) = try await URLSession.shared.data(for: request(url, body: body))
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            throw ClientError.message("Il server ha risposto con errore \(code).")
+        }
+        return data
+    }
+
+    func login(address: String, username: String, password: String) async throws {
+        var value = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !value.contains("://") { value = "https://" + value }
+        guard let url = URL(string: value), let scheme = url.scheme?.lowercased(),
+              ["http", "https"].contains(scheme), url.host != nil,
+              url.user == nil, url.query == nil, url.fragment == nil else {
+            throw ClientError.message("Inserisci un indirizzo HTTP o HTTPS valido.")
+        }
+        disconnect()
+        base = url
+        do {
+            let data = try await send(endpoint("Users/AuthenticateByName"), body: ["Username": username, "Pw": password])
+            let result = try JSONDecoder().decode(LoginResult.self, from: data)
+            token = result.AccessToken
+            userID = result.User.Id
+        } catch { disconnect(); throw error }
+    }
+
+    func disconnect() { base = nil; token = ""; userID = "" }
+
+    func items() async throws -> [MediaItem] {
+        let query = [
+            URLQueryItem(name: "Recursive", value: "true"),
+            URLQueryItem(name: "IncludeItemTypes", value: "Movie,Episode,Video,MusicVideo"),
+            URLQueryItem(name: "Fields", value: "Overview,MediaSources"),
+            URLQueryItem(name: "SortBy", value: "SortName")
+        ]
+        let data = try await send(endpoint("Users/\(userID)/Items", query))
+        return try JSONDecoder().decode(ItemList.self, from: data).Items.map(\.item)
+    }
+
+    func imageURL(_ item: MediaItem) -> URL? {
+        try? endpoint("Items/\(item.id)/Images/Primary", [URLQueryItem(name: "maxWidth", value: "500")])
+    }
+
+    func imageData(_ item: MediaItem) async throws -> Data {
+        guard let url = imageURL(item) else { throw ClientError.message("Immagine non disponibile.") }
+        return try await send(url)
+    }
+
+    struct Stream {
+        let asset: AVAsset
+        let sourceID: String
+        let sessionID: String?
+        let method: String
+    }
+
+    func stream(_ item: MediaItem) async throws -> Stream {
+        let data = try await send(endpoint("Items/\(item.id)/PlaybackInfo", [URLQueryItem(name: "UserId", value: userID)]),
+                                  body: ["UserId": userID, "IsPlayback": true, "EnableDirectPlay": true,
+                                         "EnableDirectStream": true, "EnableTranscoding": true])
+        let info = try JSONDecoder().decode(PlaybackInfo.self, from: data)
+        guard let source = info.MediaSources.first else { throw ClientError.message("Nessuna sorgente riproducibile.") }
+        let url: URL
+        let method: String
+        if let relative = source.TranscodingUrl, !relative.isEmpty, let base {
+            guard let resolved = URL(string: relative, relativeTo: base)?.absoluteURL,
+                  resolved.host == base.host, resolved.scheme == base.scheme, resolved.port == base.port else {
+                throw ClientError.message("Indirizzo di riproduzione non valido.")
+            }
+            url = resolved
+            method = "Transcode"
+        } else if source.SupportsDirectStream == true || source.SupportsDirectPlay == true {
+            url = try endpoint("Videos/\(item.id)/stream", [
+                URLQueryItem(name: "Static", value: "true"),
+                URLQueryItem(name: "MediaSourceId", value: source.Id),
+                URLQueryItem(name: "PlaySessionId", value: info.PlaySessionId ?? UUID().uuidString)
+            ])
+            method = "DirectStream"
+        } else { throw ClientError.message("Il server non offre uno stream compatibile.") }
+        let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": ["X-Emby-Token": token]])
+        return Stream(asset: asset, sourceID: source.Id, sessionID: info.PlaySessionId, method: method)
+    }
+
+    func report(_ event: String, item: MediaItem, stream: Stream, seconds: Double, paused: Bool) async {
+        var body: [String: Any] = [
+            "ItemId": item.id, "MediaSourceId": stream.sourceID, "PlayMethod": stream.method,
+            "PositionTicks": Int64(max(0, seconds) * 10_000_000), "IsPaused": paused,
+            "CanSeek": true
+        ]
+        if let session = stream.sessionID { body["PlaySessionId"] = session }
+        let path: String
+        switch event {
+        case "Start": path = "Sessions/Playing"
+        case "Stop": path = "Sessions/Playing/Stopped"
+        default: path = "Sessions/Playing/Progress"; body["EventName"] = event
+        }
+        _ = try? await send(endpoint(path), body: body)
+    }
+
+    func download(_ item: MediaItem, into directory: URL) async throws -> URL {
+        guard item.canDownload else { throw ClientError.message("Il server non consente il download.") }
+        let url = try endpoint("Items/\(item.id)/Download")
+        let (temporary, response) = try await URLSession.shared.download(for: request(url))
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            try? FileManager.default.removeItem(at: temporary)
+            throw ClientError.message("Download rifiutato dal server.")
+        }
+        let ext = (response.suggestedFilename as NSString?)?.pathExtension
+        guard let ext, !ext.isEmpty, ext.allSatisfy({ $0.isLetter || $0.isNumber }) else {
+            try? FileManager.default.removeItem(at: temporary)
+            throw ClientError.message("Il server non ha indicato il formato del file.")
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let destination = directory.appendingPathComponent(UUID().uuidString).appendingPathExtension(ext)
+        try FileManager.default.moveItem(at: temporary, to: destination)
+        return destination
+    }
+
+    func logout() async {
+        if connected { _ = try? await send(endpoint("Sessions/Logout"), body: [:]) }
+        disconnect()
+    }
+
+    func setWatched(_ item: MediaItem, watched: Bool) async throws {
+        let url = try endpoint("Users/\(userID)/PlayedItems/\(item.id)")
+        if watched { _ = try await send(url, body: [:]) }
+        else {
+            var req = try request(url)
+            req.httpMethod = "DELETE"
+            let (_, response) = try await URLSession.shared.data(for: req)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                throw ClientError.message("Impossibile aggiornare il server.")
+            }
+        }
+    }
+}
+
+import AVFoundation
+private extension String { var withLeadingSlash: String { "/" + self } }
