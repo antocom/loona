@@ -133,14 +133,12 @@ final class AppStore: ObservableObject {
             if item.isRemote {
                 try await emby.setWatched(item, watched: watched)
                 if let i = remote.firstIndex(where: { $0.id == item.id }) { remote[i].watched = watched }
-                selected = remote.first { $0.id == item.id }
             } else {
                 if let i = local.firstIndex(where: { $0.id == item.id }) {
                     local[i].watched = watched
                     if !watched { local[i].position = nil }
                 }
                 save()
-                selected = local.first { $0.id == item.id }
             }
         } catch { self.error = error.localizedDescription }
     }

@@ -68,9 +68,10 @@ final class EmbyService {
             let query = [
                 URLQueryItem(name: "Recursive", value: "true"),
                 URLQueryItem(name: "IncludeItemTypes", value: "Movie,Series,Season,Episode,Video,MusicVideo"),
-                URLQueryItem(name: "Fields", value: "Overview,SortName,ParentId"),
+                URLQueryItem(name: "Fields", value: "Overview,SortName,ParentId,ProviderIds"),
                 URLQueryItem(name: "SortBy", value: "SortName"),
                 URLQueryItem(name: "EnableUserData", value: "true"),
+                URLQueryItem(name: "EnableImages", value: "true"),
                 URLQueryItem(name: "StartIndex", value: String(result.count)),
                 URLQueryItem(name: "Limit", value: String(pageSize))
             ]
@@ -84,6 +85,55 @@ final class EmbyService {
         return result
     }
 
+    func details(_ item: MediaItem) async throws -> EmbyItemDetails {
+        let data = try await send(endpoint("Users/\(userID)/Items/\(item.id)", [
+            URLQueryItem(name: "Fields", value: "People,ProviderIds,Overview")
+        ]))
+        return try JSONDecoder().decode(EmbyItemDetails.self, from: data)
+    }
+
+    func similar(_ item: MediaItem) async throws -> [MediaItem] {
+        let data = try await send(endpoint("Items/\(item.id)/Similar", [
+            URLQueryItem(name: "UserId", value: userID),
+            URLQueryItem(name: "Limit", value: "12"),
+            URLQueryItem(name: "IncludeItemTypes", value: "Movie"),
+            URLQueryItem(name: "Fields", value: "Overview,ProviderIds")
+        ]))
+        return try JSONDecoder().decode(ItemList.self, from: data).Items.map(\.item)
+    }
+
+    func personFilmography(_ person: EmbyPerson) async throws -> [MediaItem] {
+        guard let id = person.Id else { return [] }
+        let data = try await send(endpoint("Users/\(userID)/Items", [
+            URLQueryItem(name: "PersonIds", value: id),
+            URLQueryItem(name: "Recursive", value: "true"),
+            URLQueryItem(name: "IncludeItemTypes", value: "Movie,Series"),
+            URLQueryItem(name: "Fields", value: "Overview,ProviderIds"),
+            URLQueryItem(name: "SortBy", value: "ProductionYear,SortName"),
+            URLQueryItem(name: "SortOrder", value: "Descending"),
+            URLQueryItem(name: "Limit", value: "200")
+        ]))
+        return try JSONDecoder().decode(ItemList.self, from: data).Items.map(\.item)
+    }
+
+    func fromDirector(_ item: MediaItem, person: EmbyPerson) async throws -> [MediaItem] {
+        guard let id = person.Id else { return [] }
+        let data = try await send(endpoint("Users/\(userID)/Items", [
+            URLQueryItem(name: "PersonIds", value: id),
+            URLQueryItem(name: "PersonTypes", value: "Director"),
+            URLQueryItem(name: "Recursive", value: "true"),
+            URLQueryItem(name: "IncludeItemTypes", value: "Movie"),
+            URLQueryItem(name: "ExcludeItemIds", value: item.id),
+            URLQueryItem(name: "Fields", value: "Overview,ProviderIds"),
+            URLQueryItem(name: "Limit", value: "12")
+        ]))
+        return try JSONDecoder().decode(ItemList.self, from: data).Items.map(\.item).filter { $0.id != item.id }
+    }
+
+    func personImageData(_ id: String) async throws -> Data {
+        try await send(endpoint("Items/\(id)/Images/Primary", [URLQueryItem(name: "maxWidth", value: "300")]))
+    }
+
     func imageURL(_ item: MediaItem) -> URL? {
         try? endpoint("Items/\(item.id)/Images/Primary", [URLQueryItem(name: "maxWidth", value: "500")])
     }
@@ -91,6 +141,10 @@ final class EmbyService {
     func imageData(_ item: MediaItem) async throws -> Data {
         guard let url = imageURL(item) else { throw ClientError.message("Immagine non disponibile.") }
         return try await send(url)
+    }
+
+    func backdropData(_ item: MediaItem) async throws -> Data {
+        try await send(endpoint("Items/\(item.id)/Images/Backdrop/0", [URLQueryItem(name: "maxWidth", value: "1600")]))
     }
 
     struct Stream {

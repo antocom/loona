@@ -8,30 +8,46 @@ struct LoonaApp: App {
         WindowGroup {
             LibraryView().environmentObject(store)
                 .frame(minWidth: 850, minHeight: 560)
+                .preferredColorScheme(.dark)
         }
+        .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(after: .newItem) {
                 Button("Importa video…") { store.importFiles() }.keyboardShortcut("i", modifiers: [.command])
             }
+            CommandGroup(after: .textEditing) {
+                Button("Cerca nella libreria") {
+                    NotificationCenter.default.post(name: .focusLoonaSearch, object: nil)
+                }.keyboardShortcut("k", modifiers: [.command])
+            }
+        }
+        Settings {
+            LoonaPreferences()
         }
     }
 }
 
+extension Notification.Name {
+    static let focusLoonaSearch = Notification.Name("LoonaFocusSearch")
+}
+
 enum LibrarySection: String, CaseIterable, Identifiable {
-    case home = "Panoramica"
+    case home = "Home"
     case movies = "Film"
     case series = "Serie TV"
-    case local = "Video personali"
+    case local = "Video locali"
     case continueWatching = "Continua a guardare"
     case watched = "Già visti"
     var id: String { rawValue }
+    static let browse: [Self] = [.home, .movies, .series, .local]
+    static let activity: [Self] = [.continueWatching, .watched]
     var icon: String {
         switch self {
         case .home: return "house"
         case .movies: return "film"
         case .series: return "tv"
         case .local: return "folder"
-        case .continueWatching: return "play.circle"
+        case .continueWatching: return "clock"
         case .watched: return "checkmark.circle"
         }
     }
@@ -39,278 +55,525 @@ enum LibrarySection: String, CaseIterable, Identifiable {
 
 struct LibraryView: View {
     @EnvironmentObject var store: AppStore
-    @State private var section: LibrarySection? = .home
+    @AppStorage("navigationLayout") private var layoutRaw = NavigationLayout.top.rawValue
+    @AppStorage("hasChosenNavigationLayout") private var hasChosen = false
+    @State private var welcomeLayout: NavigationLayout = .top
+    @State private var showingWelcome = false
+    @State private var section: LibrarySection = .home
     @State private var path: [MediaItem] = []
+    @State private var activeSeasonID: String?
     @State private var search = ""
+    @FocusState private var searchFocused: Bool
     @State private var connecting = false
     @State private var showingPlayer = false
-    @State private var pendingPlay: MediaItem?
-    private var current: LibrarySection { section ?? .home }
+    @State private var detailRoutes: [DetailRoute] = []
+    private var layout: NavigationLayout { NavigationLayout(rawValue: layoutRaw) ?? .top }
     private var all: [MediaItem] { store.local + store.remote }
-
-    private func matches(_ item: MediaItem) -> Bool {
-        search.isEmpty || item.title.localizedCaseInsensitiveContains(search)
-            || (item.seriesName?.localizedCaseInsensitiveContains(search) ?? false)
-    }
+    private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private func collection(_ section: LibrarySection) -> [MediaItem] {
         let items: [MediaItem]
         switch section {
-        case .home:
-            items = all.filter { !$0.isContainer || $0.kind == "Series" }
-        case .movies:
-            items = all.filter { $0.kind == "Movie" }
-        case .series:
-            items = store.remote.filter { $0.kind == "Series" }
-        case .local:
-            items = store.local
-        case .watched:
-            items = all.filter { $0.watched && !$0.isContainer }
-        case .continueWatching:
-            items = all.filter { ($0.position ?? 0) > 0 && !$0.watched && !$0.isContainer }
+        case .home: items = all.filter { !$0.isContainer || $0.kind == "Series" }
+        case .movies: items = all.filter { $0.kind == "Movie" }
+        case .series: items = store.remote.filter { $0.kind == "Series" }
+        case .local: items = store.local
+        case .watched: items = all.filter { $0.watched && !$0.isContainer }
+        case .continueWatching: items = all.filter { ($0.position ?? 0) > 0 && !$0.watched && !$0.isContainer }
         }
         return LibraryCatalog.alphabetical(items)
     }
 
     private var visibleItems: [MediaItem] {
-        let items: [MediaItem]
-        if let parent = path.last {
-            items = LibraryCatalog.children(of: parent, in: store.remote)
-        } else {
-            items = collection(current)
+        if !query.isEmpty {
+            return LibraryCatalog.alphabetical(all.filter {
+                $0.kind != "Season" && ($0.title.localizedCaseInsensitiveContains(query)
+                    || ($0.seriesName?.localizedCaseInsensitiveContains(query) ?? false))
+            })
         }
-        return items.filter(matches)
+        if let parent = path.last { return LibraryCatalog.children(of: parent, in: store.remote) }
+        return collection(section)
+    }
+
+    private var featured: MediaItem? {
+        collection(.continueWatching).first ?? collection(.movies).first
+            ?? collection(.series).first ?? store.local.first
+    }
+
+    private func go(_ destination: LibrarySection) {
+        section = destination
+        path = []
+        detailRoutes = []
+        activeSeasonID = nil
+        search = ""
+        searchFocused = false
     }
 
     private func open(_ item: MediaItem) {
         if item.isContainer {
-            path.append(item)
-            search = ""
+            activeSeasonID = nil
+            if !query.isEmpty {
+                go(.series)
+                path = [item]
+            } else {
+                path.append(item)
+            }
         } else {
-            store.selected = item
+            push(.media(item))
         }
     }
 
-    private func go(to section: LibrarySection) {
-        path = []
-        search = ""
-        self.section = section
+    private func push(_ route: DetailRoute) {
+        if case .media(let item) = route, item.kind == "Series" { activeSeasonID = nil }
+        detailRoutes.append(route)
+        searchFocused = false
+    }
+
+    private func currentItem(_ item: MediaItem) -> MediaItem {
+        (item.isRemote ? store.remote : store.local).first { $0.id == item.id } ?? item
+    }
+
+    private func openSeason(for episode: MediaItem) {
+        guard let series = store.remote.first(where: { $0.kind == "Series" && $0.id == episode.seriesID }) else { return }
+        push(.media(series))
+        activeSeasonID = episode.seasonID
+    }
+
+    private func play(_ item: MediaItem) {
+        Task {
+            await store.play(item)
+            if store.player != nil { showingPlayer = true }
+        }
     }
 
     var body: some View {
-        NavigationSplitView {
-            List(selection: $section) {
-                Section("Esplora") {
-                    ForEach(LibrarySection.allCases) { entry in
-                        Label(entry.rawValue, systemImage: entry.icon).tag(entry)
-                    }
+        Group {
+            if layout == .top {
+                VStack(spacing: 0) {
+                    topNavigation
+                    workspace
                 }
-                Section("Sorgenti") {
-                    Label("Mac locale", systemImage: "internaldrive")
-                    Button { connecting = true } label: {
-                        Label(store.connected ? "Gestisci Emby" : "Collega Emby", systemImage: "server.rack")
-                    }.buttonStyle(.plain)
+            } else {
+                HStack(spacing: 0) {
+                    sideNavigation
+                    workspace
                 }
             }
-            .navigationTitle("Loona")
-            .navigationSplitViewColumnWidth(min: 190, ideal: 220)
-        } detail: {
-            VStack(alignment: .leading, spacing: 0) {
-                if !path.isEmpty {
-                    HStack(spacing: 8) {
-                        Button { path.removeLast(); search = "" } label: {
-                            Label("Indietro", systemImage: "chevron.left")
-                        }
-                        Button(current.rawValue) { path = []; search = "" }.buttonStyle(.link)
-                        ForEach(Array(path.enumerated()), id: \.element.id) { index, item in
-                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                            if index == path.count - 1 {
-                                Text(item.title).foregroundStyle(.secondary)
-                            } else {
-                                Button(item.title) { path = Array(path.prefix(index + 1)); search = "" }.buttonStyle(.link)
-                            }
-                        }
-                    }.padding(.horizontal, 24).padding(.top, 16)
-                }
-                HStack(alignment: .bottom) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(path.last?.title ?? current.rawValue).font(.system(size: 30, weight: .bold))
-                        if current != .home || !path.isEmpty || !search.isEmpty {
-                            Text("\(visibleItems.count) elementi").foregroundStyle(.secondary)
-                        }
-                    }
-                    Spacer()
-                    Button { store.importFiles() } label: { Label("Importa", systemImage: "plus") }
-                    if store.connected {
-                        Button { Task { await store.refresh() } } label: { Label("Aggiorna", systemImage: "arrow.clockwise") }
-                    }
-                }.padding(24)
-                Divider()
-                if current == .home && path.isEmpty && search.isEmpty {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 28) {
-                            homeRow(.continueWatching)
-                            homeRow(.movies)
-                            homeRow(.series)
-                            homeRow(.local)
-                            if all.isEmpty { emptyState }
-                        }.padding(24)
-                    }
-                } else if visibleItems.isEmpty {
-                    emptyState
-                } else {
-                    ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 220), spacing: 18)], alignment: .leading, spacing: 22) {
-                            ForEach(visibleItems) { item in card(item) }
-                        }.padding(24)
-                    }
-                }
-            }
-            .searchable(text: $search, prompt: "Cerca in questa sezione")
         }
-        .onChange(of: section) { _ in path = []; search = "" }
+        .background(LoonaStyle.background)
+        .ignoresSafeArea(.container, edges: .top)
+        .onAppear {
+            if !hasChosen {
+                welcomeLayout = layout
+                showingWelcome = true
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .focusLoonaSearch)) { _ in searchFocused = true }
+        .onChange(of: search) { value in
+            if !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { detailRoutes = [] }
+        }
+        .onChange(of: store.connected) { connected in
+            if !connected { detailRoutes = [] }
+        }
+        .sheet(isPresented: $showingWelcome) {
+            WelcomeLayoutView(layout: $welcomeLayout) {
+                layoutRaw = welcomeLayout.rawValue
+                hasChosen = true
+                showingWelcome = false
+            }.interactiveDismissDisabled(!hasChosen)
+        }
         .sheet(isPresented: $connecting) { ConnectionView().environmentObject(store) }
-        .sheet(item: $store.selected, onDismiss: {
-            if let item = pendingPlay {
-                pendingPlay = nil
-                Task {
-                    await store.play(item)
-                    if store.player != nil { showingPlayer = true }
-                }
-            }
-        }) { item in
-            DetailView(item: item, play: {
-                pendingPlay = item
-                store.selected = nil
-            }).environmentObject(store)
-        }
         .sheet(isPresented: $showingPlayer, onDismiss: { store.stop() }) {
             PlayerScreen().environmentObject(store)
         }
         .alert("Loona", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
             Button("OK") { store.error = nil }
         } message: { Text(store.error ?? "") }
-        .overlay(alignment: .topTrailing) {
-            if store.busy { ProgressView().controlSize(.small).padding() }
+    }
+
+    private var topNavigation: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 9) {
+                LoonaMark(size: 32)
+                Text("Loona").font(.system(size: 23, weight: .bold)).foregroundStyle(LoonaStyle.text)
+            }
+            .padding(.trailing, 10)
+            ForEach(LibrarySection.browse) { entry in
+                Button { go(entry) } label: {
+                    Text(entry.rawValue).font(.system(size: 15, weight: section == entry ? .semibold : .medium))
+                        .foregroundStyle(section == entry ? LoonaStyle.text : LoonaStyle.muted)
+                        .padding(.vertical, 15)
+                        .overlay(alignment: .bottom) {
+                            if section == entry { Capsule().fill(LoonaStyle.accent).frame(height: 3) }
+                        }
+                }.buttonStyle(.plain)
+            }
+            Menu {
+                ForEach(LibrarySection.activity) { entry in
+                    Button { go(entry) } label: { Label(entry.rawValue, systemImage: entry.icon) }
+                }
+            } label: {
+                Text("Attività").font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(LibrarySection.activity.contains(section) ? LoonaStyle.accent : LoonaStyle.muted)
+            }.menuStyle(.borderlessButton).fixedSize()
+            Spacer(minLength: 4)
+            searchField
+            serverButton(compact: true)
+            preferencesButton
+        }
+        .padding(.leading, 80).padding(.trailing, 22)
+        .frame(height: 62)
+        .background(LoonaStyle.panel)
+        .overlay(alignment: .bottom) { Rectangle().fill(.white.opacity(0.07)).frame(height: 1) }
+    }
+
+    private var sideNavigation: some View {
+        VStack(alignment: layout == .compact ? .center : .leading, spacing: 0) {
+            if layout == .sidebar {
+                HStack(spacing: 10) {
+                    LoonaMark()
+                    Text("Loona").font(.system(size: 24, weight: .bold)).foregroundStyle(LoonaStyle.text)
+                }.padding(.horizontal, 22).padding(.bottom, 28)
+                sideGroup("ESPLORA", entries: LibrarySection.browse)
+                Rectangle().fill(.white.opacity(0.08)).frame(height: 1).padding(.horizontal, 20).padding(.vertical, 14)
+                sideGroup("ATTIVITÀ", entries: LibrarySection.activity)
+            } else {
+                LoonaMark(size: 34).padding(.bottom, 26)
+                ForEach(LibrarySection.allCases) { entry in
+                    sideItem(entry).padding(.bottom, 6)
+                }
+            }
+            Spacer(minLength: 16)
+            if layout == .sidebar {
+                serverButton(compact: false).padding(.horizontal, 12)
+                preferencesButton.padding(.horizontal, 22).padding(.top, 12)
+            } else {
+                serverButton(compact: true).padding(.bottom, 14)
+                preferencesButton
+            }
+        }
+        .padding(.top, 52).padding(.bottom, 18)
+        .frame(width: layout == .sidebar ? 222 : 70)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(LoonaStyle.panel)
+        .overlay(alignment: .trailing) { Rectangle().fill(.white.opacity(0.07)).frame(width: 1) }
+    }
+
+    private func sideGroup(_ title: String, entries: [LibrarySection]) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.system(size: 10, weight: .bold)).tracking(1.5)
+                .foregroundStyle(LoonaStyle.muted).padding(.horizontal, 22).padding(.bottom, 5)
+            ForEach(entries) { sideItem($0) }
         }
     }
 
-    private func card(_ item: MediaItem) -> some View {
-        Button { open(item) } label: { MediaCard(item: item) }.buttonStyle(.plain)
+    private func sideItem(_ entry: LibrarySection) -> some View {
+        Button { go(entry) } label: {
+            HStack(spacing: 12) {
+                Image(systemName: entry.icon).font(.system(size: 19, weight: .medium)).frame(width: 22)
+                if layout == .sidebar {
+                    Text(entry.rawValue).font(.system(size: 15, weight: section == entry ? .semibold : .medium))
+                    Spacer(minLength: 0)
+                }
+            }
+            .foregroundStyle(section == entry ? LoonaStyle.accent : LoonaStyle.muted)
+            .padding(.horizontal, layout == .sidebar ? 13 : 10)
+            .frame(width: layout == .sidebar ? 198 : 44, height: 42, alignment: layout == .sidebar ? .leading : .center)
+            .background(section == entry ? LoonaStyle.accent.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 12))
+        }.buttonStyle(.plain).help(entry.rawValue).accessibilityLabel(entry.rawValue)
+            .padding(.horizontal, layout == .sidebar ? 12 : 0)
     }
 
-    @ViewBuilder private func homeRow(_ section: LibrarySection) -> some View {
-        let items = collection(section)
-        if !items.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(LoonaStyle.muted)
+            TextField("Cerca titoli…", text: $search)
+                .textFieldStyle(.plain).focused($searchFocused)
+            if !search.isEmpty {
+                Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain)
+            } else {
+                Text("⌘ K").font(.system(size: 11)).foregroundStyle(LoonaStyle.muted)
+            }
+        }
+        .padding(.horizontal, 11).frame(width: layout == .top ? 165 : 205, height: 35)
+        .background(LoonaStyle.surface, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(searchFocused ? 0.25 : 0.08)))
+    }
+
+    private func serverButton(compact: Bool) -> some View {
+        Button { connecting = true } label: {
+            HStack(spacing: 9) {
+                Image(systemName: "server.rack").font(.system(size: 17)).foregroundStyle(LoonaStyle.accent)
+                if !compact {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Server Emby").font(.system(size: 13, weight: .semibold)).foregroundStyle(LoonaStyle.text)
+                        HStack(spacing: 5) {
+                            Circle().fill(store.connected ? LoonaStyle.mint : LoonaStyle.muted).frame(width: 6, height: 6)
+                            Text(store.connected ? "Connesso" : "Non connesso").font(.system(size: 11)).foregroundStyle(LoonaStyle.muted)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            .padding(compact ? 9 : 12)
+            .background(LoonaStyle.surface, in: RoundedRectangle(cornerRadius: 11))
+        }.buttonStyle(.plain).help("Gestisci server Emby").accessibilityLabel("Gestisci server Emby")
+    }
+
+    private var preferencesButton: some View {
+        Button { openLoonaPreferences() } label: {
+            Image(systemName: "gearshape").font(.system(size: 17)).foregroundStyle(LoonaStyle.muted)
+        }.buttonStyle(.plain).help("Preferenze").accessibilityLabel("Preferenze")
+    }
+
+    private var workspace: some View {
+        VStack(spacing: 0) {
+            if layout != .top {
                 HStack {
-                    Label(section.rawValue, systemImage: section.icon).font(.title2.bold())
+                    Text(detailRoutes.last?.title ?? (query.isEmpty ? (path.last?.title ?? section.rawValue) : "Ricerca"))
+                        .font(.system(size: 18, weight: .semibold)).foregroundStyle(LoonaStyle.text)
                     Spacer()
-                    Button("Mostra tutti") { go(to: section) }.buttonStyle(.link)
-                }
-                ScrollView(.horizontal) {
-                    LazyHStack(alignment: .top, spacing: 16) {
-                        ForEach(items.prefix(20)) { item in card(item).frame(width: 155) }
+                    searchField
+                }.padding(.horizontal, 24).frame(height: 58)
+                    .overlay(alignment: .bottom) { Rectangle().fill(.white.opacity(0.06)).frame(height: 1) }
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 26) {
+                    if let route = detailRoutes.last {
+                        detailBreadcrumbs
+                        switch route {
+                        case .media(let original):
+                            let item = currentItem(original)
+                            if item.kind == "Series" && item.isContainer {
+                                seriesContent(item)
+                            } else if item.kind == "Season" && item.isContainer {
+                                collectionGrid(title: item.title, items: LibraryCatalog.children(of: item, in: store.remote))
+                            } else {
+                                MediaDetailPage(item: item, navigate: push, play: { play(item) },
+                                    openSeason: { openSeason(for: item) },
+                                    remove: {
+                                        store.removeLocal(item)
+                                        if !detailRoutes.isEmpty { detailRoutes.removeLast() }
+                                    })
+                            }
+                        case .embyPerson(let person):
+                            PersonDetailPage(source: .emby(person), navigate: push)
+                        case .imdbPerson(let person):
+                            PersonDetailPage(source: .imdb(person), navigate: push)
+                        }
+                    } else if !query.isEmpty {
+                        collectionGrid(title: "Risultati di ricerca", items: visibleItems)
+                    } else if section == .home && path.isEmpty {
+                        homeContent
+                    } else {
+                        if !path.isEmpty {
+                            breadcrumbs
+                        }
+                        if let series = path.last, series.kind == "Series" {
+                            seriesContent(series)
+                        } else {
+                            collectionGrid(title: path.last?.title ?? section.rawValue, items: visibleItems)
+                        }
                     }
                 }
+                .padding(24)
+                .frame(maxWidth: 1700)
+                .frame(maxWidth: .infinity, alignment: .top)
             }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(LoonaStyle.background)
+        .overlay(alignment: .topTrailing) {
+            if store.busy { ProgressView().controlSize(.small).padding(10) }
         }
     }
 
-    private var emptyState: some View {
-        VStack(spacing: 14) {
-            Image(systemName: current.icon).font(.system(size: 44)).foregroundStyle(.secondary)
-            Text(search.isEmpty ? "Nessun elemento disponibile" : "Nessun risultato").font(.title2.bold())
-            if search.isEmpty && path.isEmpty {
-                HStack {
-                    Button("Importa video") { store.importFiles() }
-                    Button(store.connected ? "Aggiorna Emby" : "Collega Emby") {
-                        if store.connected { Task { await store.refresh() } } else { connecting = true }
-                    }
-                }
-            }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity).padding()
-    }
-}
-
-struct MediaCard: View {
-    @EnvironmentObject var store: AppStore
-    let item: MediaItem
-    @State private var image: NSImage?
-    var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(LinearGradient(colors: [.indigo.opacity(0.85), .black.opacity(0.88)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                if let image {
-                    GeometryReader { geo in
-                        Image(nsImage: image).resizable().scaledToFill()
-                            .frame(width: geo.size.width, height: geo.size.height).clipped()
-                    }.clipShape(RoundedRectangle(cornerRadius: 10))
+    private var detailBreadcrumbs: some View {
+        HStack(spacing: 8) {
+            Button {
+                if !detailRoutes.isEmpty { detailRoutes.removeLast() }
+            } label: { Label("Indietro", systemImage: "chevron.left") }
+                .buttonStyle(.plain)
+            Button(section.rawValue) { detailRoutes = [] }.buttonStyle(.plain)
+            ForEach(Array(detailRoutes.enumerated()), id: \.offset) { index, route in
+                Image(systemName: "chevron.right").font(.system(size: 10))
+                if index == detailRoutes.count - 1 {
+                    Text(route.title).foregroundStyle(LoonaStyle.muted).lineLimit(1)
                 } else {
-                    Image(systemName: item.isRemote ? "film" : "play.rectangle")
-                        .font(.system(size: 36)).foregroundStyle(.white.opacity(0.7))
+                    Button(route.title) { detailRoutes = Array(detailRoutes.prefix(index + 1)) }.buttonStyle(.plain)
                 }
             }
-            .aspectRatio(0.72, contentMode: .fit)
-            .overlay(alignment: .topTrailing) {
-                if item.watched {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).padding(8)
-                }
+        }.font(.system(size: 13, weight: .medium)).foregroundStyle(LoonaStyle.accent)
+    }
+
+    private var breadcrumbs: some View {
+        HStack(spacing: 8) {
+            Button { path = [] } label: { Text(section.rawValue) }.buttonStyle(.plain)
+            ForEach(Array(path.enumerated()), id: \.element.id) { index, item in
+                Image(systemName: "chevron.right").font(.system(size: 10))
+                Button(item.title) { path = Array(path.prefix(index + 1)) }.buttonStyle(.plain)
             }
-            Text(item.title).font(.headline).lineLimit(2).foregroundStyle(.primary)
-            if !item.subtitle.isEmpty {
-                Text(item.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }.font(.system(size: 13, weight: .medium)).foregroundStyle(LoonaStyle.accent)
+    }
+
+    private var homeContent: some View {
+        VStack(alignment: .leading, spacing: 28) {
+            if let item = featured {
+                if layout == .compact {
+                    GeometryReader { geo in
+                        HStack(spacing: 16) {
+                            banner(item)
+                            if geo.size.width > 720 {
+                                resumePanel.frame(width: 260)
+                            }
+                        }
+                    }.frame(height: 300)
+                } else { banner(item) }
+                if layout != .compact {
+                    shelf(.continueWatching)
+                }
+                shelf(.movies)
+                shelf(.series)
+                shelf(.local)
+            } else {
+                emptyLibrary
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: item.id) {
-            if item.isRemote {
-                guard item.imageTag != nil else { return }
-                if let data = try? await store.emby.imageData(item) { image = NSImage(data: data) }
-            } else if let path = item.filePath {
-                let asset = AVURLAsset(url: URL(fileURLWithPath: path))
-                let generator = AVAssetImageGenerator(asset: asset)
-                generator.appliesPreferredTrackTransform = true
-                generator.maximumSize = CGSize(width: 500, height: 700)
-                if let frame = try? await generator.image(at: CMTime(seconds: 10, preferredTimescale: 600)) {
-                    image = NSImage(cgImage: frame.image, size: .zero)
+    }
+
+    private func banner(_ item: MediaItem) -> some View {
+        FeatureBanner(item: item, open: { open(item) }, play: { play(item) })
+    }
+
+    private var resumePanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Continua a guardare").font(.system(size: 17, weight: .bold)).foregroundStyle(LoonaStyle.text)
+            let items = collection(.continueWatching)
+            if items.isEmpty {
+                Text("I titoli che inizi a guardare appariranno qui.")
+                    .font(.system(size: 13)).foregroundStyle(LoonaStyle.muted)
+            } else {
+                ForEach(items.prefix(3)) { item in
+                    Button { play(item) } label: { ResumeRow(item: item) }.buttonStyle(.plain)
+                }
+            }
+            Spacer(minLength: 0)
+        }.padding(16).frame(maxHeight: .infinity, alignment: .topLeading)
+            .background(LoonaStyle.panel, in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    @ViewBuilder private func shelf(_ destination: LibrarySection) -> some View {
+        let items = collection(destination)
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 13) {
+                HStack {
+                    Text(destination.rawValue).font(.system(size: 23, weight: .bold)).foregroundStyle(LoonaStyle.text)
+                    Spacer()
+                    Button { go(destination) } label: {
+                        Label("Mostra tutti", systemImage: "chevron.right").labelStyle(.titleAndIcon)
+                    }.buttonStyle(.plain).font(.system(size: 13, weight: .semibold)).foregroundStyle(LoonaStyle.accent)
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 16) {
+                        ForEach(items.prefix(30)) { item in
+                            if destination == .continueWatching {
+                                Button { play(item) } label: { ResumeRow(item: item) }
+                                    .buttonStyle(.plain).frame(width: 235, alignment: .leading)
+                            } else {
+                                Button { open(item) } label: { MediaCard(item: item) }
+                                    .buttonStyle(.plain).frame(width: 155)
+                            }
+                        }
+                    }
                 }
             }
         }
     }
-}
 
-struct DetailView: View {
-    @EnvironmentObject var store: AppStore
-    @Environment(\.dismiss) private var dismiss
-    let item: MediaItem
-    let play: () -> Void
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top) {
-                Text(item.title).font(.title.bold())
-                Spacer()
-                Button { dismiss() } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }.buttonStyle(.plain)
+    private func seriesContent(_ series: MediaItem) -> some View {
+        let children = LibraryCatalog.children(of: series, in: store.remote)
+        let seasons = children.filter { $0.kind == "Season" }
+        let season = seasons.first { $0.id == activeSeasonID } ?? seasons.first
+        let episodes = season.map { LibraryCatalog.children(of: $0, in: store.remote) } ?? children
+        let allEpisodes = store.remote.filter { $0.kind == "Episode" && $0.seriesID == series.id }
+            .sorted {
+                if $0.parentIndex != $1.parentIndex { return ($0.parentIndex ?? Int.max) < ($1.parentIndex ?? Int.max) }
+                return ($0.index ?? Int.max) < ($1.index ?? Int.max)
             }
-            if !item.subtitle.isEmpty { Text(item.subtitle).foregroundStyle(.secondary) }
-            if let overview = item.overview, !overview.isEmpty {
-                ScrollView { Text(overview).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 180)
+        let next = allEpisodes.first { ($0.position ?? 0) > 0 && !$0.watched }
+            ?? allEpisodes.first { !$0.watched } ?? allEpisodes.first
+        return VStack(alignment: .leading, spacing: 18) {
+            FeatureBanner(item: series, open: {}, play: { if let next { play(next) } },
+                          seriesEpisodes: true, canPlay: next != nil)
+            Text("Episodi").font(.system(size: 26, weight: .bold)).foregroundStyle(LoonaStyle.text)
+            if !seasons.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(seasons) { entry in
+                            Button { activeSeasonID = entry.id } label: {
+                                Text(entry.index.map { $0 == 0 ? "Speciali" : "Stagione \($0)" } ?? entry.title)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(season?.id == entry.id ? LoonaStyle.accent : LoonaStyle.muted)
+                                    .padding(.horizontal, 14).padding(.vertical, 9)
+                                    .background(season?.id == entry.id ? LoonaStyle.accent.opacity(0.16) : LoonaStyle.surface,
+                                                in: RoundedRectangle(cornerRadius: 10))
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
             }
+            if episodes.isEmpty {
+                Text("Nessun episodio disponibile.").foregroundStyle(LoonaStyle.muted)
+            }
+            ForEach(episodes) { episode in
+                HStack(spacing: 14) {
+                    Button { push(.media(episode)) } label: { EpisodeRow(item: episode) }.buttonStyle(.plain)
+                    Button { play(episode) } label: {
+                        Image(systemName: "play.fill").font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(LoonaStyle.accent).frame(width: 34, height: 34)
+                            .background(LoonaStyle.accent.opacity(0.15), in: Circle())
+                    }.buttonStyle(.plain).help("Riproduci episodio")
+                }
+                .padding(12).background(LoonaStyle.panel, in: RoundedRectangle(cornerRadius: 15))
+            }
+        }
+    }
+
+    private func collectionGrid(title: String, items: [MediaItem]) -> some View {
+        VStack(alignment: .leading, spacing: 20) {
+            Text(title).font(.system(size: 30, weight: .bold)).foregroundStyle(LoonaStyle.text)
+            Text("\(items.count) elementi").font(.system(size: 14)).foregroundStyle(LoonaStyle.muted)
+            if items.isEmpty {
+                if !query.isEmpty {
+                    Text("Nessun risultato per questa ricerca.").foregroundStyle(LoonaStyle.muted)
+                } else if section == .home || section == .local {
+                    emptyLibrary
+                } else {
+                    Text("Nessun elemento in questa sezione.").foregroundStyle(LoonaStyle.muted)
+                }
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 145, maximum: 210), spacing: 18)],
+                          alignment: .leading, spacing: 22) {
+                    ForEach(items) { item in
+                        Button { open(item) } label: { MediaCard(item: item) }.buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    private var emptyLibrary: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            LoonaMark(size: 48)
+            Text("La tua libreria inizia qui").font(.system(size: 26, weight: .bold)).foregroundStyle(LoonaStyle.text)
+            Text("Collega Emby o importa i video dal Mac per iniziare.")
+                .foregroundStyle(LoonaStyle.muted)
             HStack {
-                Button { play() } label: { Label((item.position ?? 0) > 0 && !item.watched ? "Riprendi" : "Riproduci", systemImage: "play.fill") }
-                    .buttonStyle(.borderedProminent)
-                Button(item.watched ? "Segna come non visto" : "Segna come visto") {
-                    Task { await store.toggleWatched(item) }
-                }
-                if item.isRemote && item.canDownload {
-                    Button("Scarica sul Mac") { Task { await store.download(item) } }.disabled(store.busy)
-                }
-                if !item.isRemote {
-                    Button("Rimuovi dalla libreria", role: .destructive) { store.removeLocal(item); dismiss() }
-                }
+                Button("Collega Emby") { connecting = true }.buttonStyle(LoonaActionStyle(primary: true))
+                Button("Importa video") { store.importFiles() }.buttonStyle(LoonaActionStyle())
             }
-        }.padding(24).frame(width: 520, alignment: .leading)
+        }.padding(26).frame(maxWidth: .infinity, alignment: .leading)
+            .background(LoonaStyle.panel, in: RoundedRectangle(cornerRadius: 20))
     }
 }
 

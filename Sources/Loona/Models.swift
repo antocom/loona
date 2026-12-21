@@ -19,6 +19,10 @@ struct MediaItem: Identifiable, Codable, Hashable {
     var index: Int?
     var parentIndex: Int?
     var sortName: String?
+    var hasBackdrop: Bool?
+    var imdbID: String?
+    var communityRating: Double?
+    var criticRating: Double?
     var isRemote: Bool { filePath == nil }
     var isContainer: Bool { isRemote && (kind == "Series" || kind == "Season") }
     var subtitle: String {
@@ -27,7 +31,7 @@ struct MediaItem: Identifiable, Codable, Hashable {
             return [seriesName, number].compactMap { $0 }.joined(separator: " · ")
         }
         if kind == "Season", let index { return index == 0 ? "Speciali" : "Stagione \(index)" }
-        return [year.map(String.init), kind == "Video" ? nil : kind].compactMap { $0 }.joined(separator: " · ")
+        return [year.map(String.init), kind == "Video" ? nil : (kind == "Movie" ? "Film" : (kind == "Series" ? "Serie TV" : kind))].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -39,6 +43,10 @@ struct RemoteItem: Decodable {
     let ProductionYear: Int?
     let Overview: String?
     let ImageTags: [String: String]?
+    let BackdropImageTags: [String]?
+    let ProviderIds: [String: String]?
+    let CommunityRating: Double?
+    let CriticRating: Double?
     let RunTimeTicks: Int64?
     let SeriesId: String?
     let SeasonId: String?
@@ -57,7 +65,10 @@ struct RemoteItem: Decodable {
                   year: ProductionYear, overview: Overview, ticks: RunTimeTicks,
                   position: UserData?.PlaybackPositionTicks, watched: UserData?.Played ?? false, canDownload: CanDownload ?? false,
                   seriesID: SeriesId, seasonID: SeasonId, parentID: ParentId, seriesName: SeriesName,
-                  index: IndexNumber, parentIndex: ParentIndexNumber, sortName: SortName)
+                  index: IndexNumber, parentIndex: ParentIndexNumber, sortName: SortName,
+                  hasBackdrop: BackdropImageTags.map { !$0.isEmpty },
+                  imdbID: ProviderIds?.first { $0.key.caseInsensitiveCompare("Imdb") == .orderedSame }?.value,
+                  communityRating: CommunityRating, criticRating: CriticRating)
     }
 }
 
@@ -116,4 +127,29 @@ enum LibraryCatalog {
             return ($0.sortName ?? $0.title).localizedStandardCompare($1.sortName ?? $1.title) == .orderedAscending
         }
     }
+}
+
+struct EmbyPerson: Decodable, Identifiable, Hashable {
+    let Id: String?
+    let Name: String
+    let Role: String?
+    let `Type`: String?
+    var id: String { Id ?? Name }
+}
+
+struct EmbyExternalURL: Decodable {
+    let Name: String?
+    let Url: String?
+    var link: URL? {
+        guard let Url, let url = URL(string: Url),
+              ["https", "http"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else { return nil }
+        return url
+    }
+}
+
+struct EmbyItemDetails: Decodable {
+    let People: [EmbyPerson]?
+    let ExternalUrls: [EmbyExternalURL]?
+    let CommunityRating: Double?
+    let CriticRating: Double?
 }

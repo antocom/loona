@@ -6,7 +6,7 @@ let package = Package(
     platforms: [.macOS(.v13)],
     products: [.executable(name: "Loona", targets: ["Loona"])],
     targets: [
-        .executableTarget(name: "Loona"),
+        .executableTarget(name: "Loona", linkerSettings: [.linkedLibrary("sqlite3")]),
         .testTarget(name: "LoonaTests", dependencies: ["Loona"])
     ]
 )

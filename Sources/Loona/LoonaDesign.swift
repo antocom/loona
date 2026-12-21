@@ -1,0 +1,380 @@
+import SwiftUI
+import AVKit
+
+enum NavigationLayout: String, CaseIterable, Identifiable {
+    case sidebar, top, compact
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .sidebar: return "Sidebar"
+        case .top: return "Barra superiore"
+        case .compact: return "Menu compatto"
+        }
+    }
+    var description: String {
+        switch self {
+        case .sidebar: return "Sezioni sempre visibili sulla sinistra."
+        case .top: return "Navigazione in alto, più spazio alla libreria."
+        case .compact: return "Una barra di icone e contenuti in primo piano."
+        }
+    }
+}
+
+enum LoonaStyle {
+    static let background = Color(red: 0.06, green: 0.07, blue: 0.11)
+    static let panel = Color(red: 0.09, green: 0.10, blue: 0.15)
+    static let surface = Color(red: 0.13, green: 0.14, blue: 0.20)
+    static let text = Color(red: 0.95, green: 0.94, blue: 0.99)
+    static let muted = Color(red: 0.61, green: 0.65, blue: 0.74)
+    static let accent = Color(red: 0.70, green: 0.62, blue: 1)
+    static let mint = Color(red: 0.43, green: 0.87, blue: 0.84)
+}
+
+struct LoonaMark: View {
+    var size: CGFloat = 34
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.30)
+                .fill(LinearGradient(colors: [LoonaStyle.accent, LoonaStyle.mint], startPoint: .topLeading, endPoint: .bottomTrailing))
+            Image(systemName: "play.fill").font(.system(size: size * 0.40, weight: .bold))
+                .foregroundStyle(LoonaStyle.background).offset(x: 1)
+        }.frame(width: size, height: size)
+    }
+}
+
+struct LoonaActionStyle: ButtonStyle {
+    var primary = false
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 14, weight: .semibold))
+            .padding(.horizontal, 16).padding(.vertical, 11)
+            .foregroundStyle(primary ? LoonaStyle.background : LoonaStyle.text)
+            .background(primary ? Color(red: 0.86, green: 0.82, blue: 1) : LoonaStyle.surface.opacity(0.94),
+                        in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(primary ? 0 : 0.12)))
+            .opacity(configuration.isPressed ? 0.75 : 1)
+    }
+}
+
+@MainActor
+final class ArtworkCache {
+    static let shared = ArtworkCache()
+    private let images = NSCache<NSString, NSImage>()
+    func image(for key: String) -> NSImage? { images.object(forKey: key as NSString) }
+    func store(_ image: NSImage, for key: String) { images.setObject(image, forKey: key as NSString) }
+}
+
+struct ArtworkView: View {
+    @EnvironmentObject var store: AppStore
+    let item: MediaItem
+    var backdrop = false
+    @State private var image: NSImage?
+    private var cacheKey: String {
+        "\(store.emby.base?.absoluteString ?? "local")|\(item.filePath ?? item.id)|\(backdrop)"
+    }
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                LinearGradient(colors: [Color.indigo.opacity(0.65), LoonaStyle.panel],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                if let image {
+                    Image(nsImage: image).resizable().scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height).clipped()
+                } else {
+                    Image(systemName: item.isContainer ? "tv" : "play.rectangle")
+                        .font(.system(size: min(38, geo.size.width / 4)))
+                        .foregroundStyle(.white.opacity(0.40))
+                }
+            }.frame(width: geo.size.width, height: geo.size.height).clipped()
+        }
+        .task(id: cacheKey) {
+            let key = cacheKey
+            image = ArtworkCache.shared.image(for: key)
+            if image != nil { return }
+            var loaded: NSImage?
+            if item.isRemote {
+                if backdrop, item.hasBackdrop == true,
+                   let data = try? await store.emby.backdropData(item) {
+                    loaded = NSImage(data: data)
+                }
+                if loaded == nil, item.imageTag != nil,
+                   let data = try? await store.emby.imageData(item) {
+                    loaded = NSImage(data: data)
+                }
+            } else if let path = item.filePath {
+                let generator = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: path)))
+                generator.appliesPreferredTrackTransform = true
+                generator.maximumSize = CGSize(width: backdrop ? 1600 : 500, height: backdrop ? 900 : 700)
+                if let frame = try? await generator.image(at: CMTime(seconds: 1, preferredTimescale: 600)) {
+                    loaded = NSImage(cgImage: frame.image, size: .zero)
+                }
+            }
+            guard !Task.isCancelled, let loaded else { return }
+            ArtworkCache.shared.store(loaded, for: key)
+            image = loaded
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+struct MediaCard: View {
+    let item: MediaItem
+    @State private var hovered = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ArtworkView(item: item)
+                .aspectRatio(0.72, contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: 13))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 13).strokeBorder(.white.opacity(hovered ? 0.30 : 0.07))
+                }
+                .overlay(alignment: .topTrailing) {
+                    if item.watched {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(LoonaStyle.mint)
+                            .padding(8)
+                    }
+                }
+                .overlay {
+                    if hovered {
+                        Image(systemName: item.isContainer ? "chevron.right" : "play.fill")
+                            .font(.system(size: 19, weight: .bold))
+                            .foregroundStyle(LoonaStyle.background)
+                            .frame(width: 44, height: 44)
+                            .background(LoonaStyle.text, in: Circle())
+                    }
+                }
+            Text(item.title).font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(LoonaStyle.text).lineLimit(2)
+            if !item.subtitle.isEmpty {
+                Text(item.subtitle).font(.system(size: 12)).foregroundStyle(LoonaStyle.muted).lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onHover { hovered = $0 }
+    }
+}
+
+struct FeatureBanner: View {
+    let item: MediaItem
+    let open: () -> Void
+    let play: () -> Void
+    var seriesEpisodes = false
+    var canPlay = true
+    var body: some View {
+        ZStack(alignment: .leading) {
+            ArtworkView(item: item, backdrop: true)
+            LinearGradient(stops: [
+                .init(color: LoonaStyle.background.opacity(0.97), location: 0),
+                .init(color: LoonaStyle.background.opacity(0.78), location: 0.40),
+                .init(color: LoonaStyle.background.opacity(0.10), location: 1)
+            ], startPoint: .leading, endPoint: .trailing)
+            LinearGradient(colors: [.clear, LoonaStyle.background.opacity(0.34)],
+                           startPoint: .top, endPoint: .bottom)
+            VStack(alignment: .leading, spacing: 12) {
+                Text(seriesEpisodes ? "SERIE TV" : "IN EVIDENZA").font(.system(size: 10, weight: .bold)).tracking(1.3)
+                    .foregroundStyle(LoonaStyle.accent)
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(LoonaStyle.accent.opacity(0.17), in: Capsule())
+                Text(item.title).font(.system(size: 38, weight: .bold)).foregroundStyle(.white).lineLimit(2)
+                if !item.subtitle.isEmpty {
+                    Text(item.subtitle).font(.system(size: 15, weight: .medium)).foregroundStyle(LoonaStyle.text.opacity(0.85))
+                }
+                if let overview = item.overview, !overview.isEmpty {
+                    Text(overview).font(.system(size: 14)).foregroundStyle(LoonaStyle.text.opacity(0.82))
+                        .lineLimit(2).frame(maxWidth: 430, alignment: .leading)
+                }
+                HStack(spacing: 10) {
+                    Button(action: item.isContainer && !seriesEpisodes ? open : play) {
+                        Label(seriesEpisodes ? "Riproduci episodio" : (item.isContainer ? "Esplora" : ((item.position ?? 0) > 0 && !item.watched ? "Riprendi" : "Riproduci")),
+                              systemImage: item.isContainer && !seriesEpisodes ? "chevron.right" : "play.fill")
+                    }.buttonStyle(LoonaActionStyle(primary: true))
+                        .disabled(seriesEpisodes && !canPlay)
+                    if !item.isContainer && !seriesEpisodes {
+                        Button(action: open) { Label("Dettagli", systemImage: "ellipsis") }
+                            .buttonStyle(LoonaActionStyle())
+                    }
+                }.padding(.top, 3)
+            }.padding(26)
+        }
+        .frame(height: 300)
+        .clipShape(RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.08)))
+    }
+}
+
+struct ResumeRow: View {
+    let item: MediaItem
+    var body: some View {
+        HStack(spacing: 12) {
+            ArtworkView(item: item, backdrop: true).frame(width: 95, height: 62)
+                .clipShape(RoundedRectangle(cornerRadius: 9))
+            VStack(alignment: .leading, spacing: 5) {
+                Text(item.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(LoonaStyle.text).lineLimit(1)
+                Text(item.subtitle).font(.system(size: 11)).foregroundStyle(LoonaStyle.muted).lineLimit(1)
+                if let ticks = item.ticks, ticks > 0, let position = item.position {
+                    ProgressView(value: min(1, max(0, Double(position) / Double(ticks))))
+                        .tint(LoonaStyle.accent)
+                }
+            }
+        }
+    }
+}
+
+struct LayoutIllustration: View {
+    let layout: NavigationLayout
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 10).fill(LoonaStyle.background)
+                if layout == .top {
+                    Rectangle().fill(LoonaStyle.surface).frame(height: h * 0.19)
+                    HStack(spacing: 5) {
+                        Circle().fill(LoonaStyle.accent).frame(width: 7, height: 7)
+                        ForEach(0..<3) { _ in
+                            Capsule().fill(LoonaStyle.muted.opacity(0.65)).frame(width: w * 0.10, height: 3)
+                        }
+                    }.padding(.leading, 9).padding(.top, h * 0.065)
+                } else {
+                    let rail = layout == .sidebar ? w * 0.25 : w * 0.12
+                    Rectangle().fill(LoonaStyle.surface).frame(width: rail)
+                    VStack(spacing: 7) {
+                        RoundedRectangle(cornerRadius: 3).fill(LoonaStyle.accent).frame(width: 12, height: 9)
+                        ForEach(0..<4) { i in
+                            HStack(spacing: 3) {
+                                Circle().fill(i == 0 ? LoonaStyle.accent : LoonaStyle.muted).frame(width: 5, height: 5)
+                                if layout == .sidebar {
+                                    Capsule().fill(LoonaStyle.muted.opacity(0.6)).frame(width: w * 0.12, height: 3)
+                                }
+                            }
+                        }
+                    }.frame(width: rail).padding(.top, 9)
+                }
+                let left: CGFloat = layout == .sidebar ? w * 0.29 : (layout == .compact ? w * 0.16 : w * 0.05)
+                let available = w - left - 8
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(LinearGradient(colors: [Color.indigo.opacity(0.5), LoonaStyle.mint.opacity(0.65)],
+                                         startPoint: .leading, endPoint: .trailing))
+                    .frame(width: layout == .compact ? available * 0.60 : available, height: h * 0.43)
+                    .offset(x: left, y: layout == .top ? h * 0.25 : h * 0.13)
+                if layout == .compact {
+                    RoundedRectangle(cornerRadius: 5).fill(LoonaStyle.surface)
+                        .frame(width: available * 0.34, height: h * 0.43)
+                        .offset(x: left + available * 0.64, y: h * 0.13)
+                }
+                HStack(spacing: 4) {
+                    ForEach(0..<5) { i in
+                        RoundedRectangle(cornerRadius: 3)
+                            .fill([LoonaStyle.accent, LoonaStyle.mint, LoonaStyle.muted][i % 3].opacity(0.58))
+                    }
+                }
+                .frame(width: available, height: h * 0.28)
+                .offset(x: left, y: h * 0.68)
+            }.clipShape(RoundedRectangle(cornerRadius: 10))
+        }.frame(height: 92)
+    }
+}
+
+struct LayoutPicker: View {
+    @Binding var selection: NavigationLayout
+    var body: some View {
+        VStack(spacing: 10) {
+            ForEach(NavigationLayout.allCases) { layout in
+                Button { selection = layout } label: {
+                    HStack(spacing: 16) {
+                        LayoutIllustration(layout: layout).frame(width: 150)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(layout.title).font(.system(size: 16, weight: .semibold)).foregroundStyle(LoonaStyle.text)
+                            Text(layout.description).font(.system(size: 13)).foregroundStyle(LoonaStyle.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: selection == layout ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 20)).foregroundStyle(selection == layout ? LoonaStyle.accent : LoonaStyle.muted)
+                    }
+                    .padding(10)
+                    .background(LoonaStyle.surface, in: RoundedRectangle(cornerRadius: 15))
+                    .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(
+                        selection == layout ? LoonaStyle.accent : .white.opacity(0.08), lineWidth: selection == layout ? 2 : 1))
+                    .contentShape(RoundedRectangle(cornerRadius: 15))
+                }.buttonStyle(.plain)
+                    .accessibilityAddTraits(selection == layout ? [.isSelected] : [])
+            }
+        }
+    }
+}
+
+struct WelcomeLayoutView: View {
+    @Binding var layout: NavigationLayout
+    let finish: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 12) {
+                LoonaMark(size: 42)
+                Text("Benvenuto in Loona").font(.system(size: 25, weight: .bold)).foregroundStyle(LoonaStyle.text)
+            }
+            Text("Scegli come vuoi esplorare la libreria. Puoi cambiare stile in qualsiasi momento nelle Preferenze.")
+                .font(.system(size: 14)).foregroundStyle(LoonaStyle.muted)
+            LayoutPicker(selection: $layout)
+            HStack {
+                Spacer()
+                Button("Continua", action: finish).buttonStyle(LoonaActionStyle(primary: true))
+                    .keyboardShortcut(.defaultAction)
+            }
+        }.padding(26).frame(width: 520)
+            .background(LoonaStyle.panel).preferredColorScheme(.dark)
+    }
+}
+
+struct LoonaPreferences: View {
+    @AppStorage("navigationLayout") private var layoutRaw = NavigationLayout.top.rawValue
+    @AppStorage("hasChosenNavigationLayout") private var hasChosen = false
+    private var selection: Binding<NavigationLayout> {
+        Binding(get: { NavigationLayout(rawValue: layoutRaw) ?? .top },
+                set: { layoutRaw = $0.rawValue; hasChosen = true })
+    }
+    var body: some View {
+        TabView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Navigazione").font(.system(size: 24, weight: .bold)).foregroundStyle(LoonaStyle.text)
+                Text("Scegli lo stile dell’interfaccia di Loona.").foregroundStyle(LoonaStyle.muted)
+                LayoutPicker(selection: selection)
+            }
+            .padding(24).tabItem { Label("Navigazione", systemImage: "sidebar.left") }
+
+            DataSourcesPreferences()
+                .padding(24).tabItem { Label("Dati", systemImage: "externaldrive") }
+        }
+        .padding(12).frame(width: 560, height: 490)
+        .background(LoonaStyle.panel).preferredColorScheme(.dark)
+    }
+}
+
+func openLoonaPreferences() {
+    if !NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) {
+        _ = NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
+    }
+}
+
+struct EpisodeRow: View {
+    let item: MediaItem
+    var body: some View {
+        HStack(spacing: 16) {
+            ArtworkView(item: item, backdrop: true)
+                .frame(width: 128, height: 74).clipShape(RoundedRectangle(cornerRadius: 10))
+            VStack(alignment: .leading, spacing: 5) {
+                Text(item.index.map { "\($0). \(item.title)" } ?? item.title)
+                    .font(.system(size: 16, weight: .semibold)).foregroundStyle(LoonaStyle.text)
+                if let overview = item.overview, !overview.isEmpty {
+                    Text(overview).font(.system(size: 13)).foregroundStyle(LoonaStyle.muted).lineLimit(2)
+                } else if !item.subtitle.isEmpty {
+                    Text(item.subtitle).font(.system(size: 13)).foregroundStyle(LoonaStyle.muted)
+                }
+            }
+            Spacer(minLength: 0)
+            if item.watched { Image(systemName: "checkmark.circle.fill").foregroundStyle(LoonaStyle.mint) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}

@@ -38,3 +38,23 @@ La parità completa con Emby Premiere richiede anche funzionalità lato server. 
 
 - [Matrice delle funzionalità Emby](https://emby.media/support/articles/Premiere-Feature-Matrix.html)
 - [Documentazione API Emby](https://dev.emby.media/doc/restapi/)
+
+## Dati IMDb e Rotten Tomatoes
+
+Per i titoli Emby, Loona legge prima dal server le valutazioni community e
+critica, i link esterni, il cast e i suggerimenti della libreria. Le valutazioni
+sono indicate come Emby perché l’API standard non ne specifica la fonte.
+La filmografia dal server comprende i titoli presenti nella sua libreria.
+
+Nelle Preferenze, la scheda **Dati** consente di importare una cartella locale con
+`title.basics`, `title.ratings`, `title.crew`, `title.principals` e `name.basics`.
+Sono accettati file `.tsv` o `.tsv.gz` provenienti dai [dataset IMDb non commerciali](https://developer.imdb.com/non-commercial-datasets/).
+L’importazione richiede spazio su disco e può richiedere tempo. Il catalogo generato
+rimane sul Mac. Verificare le [condizioni IMDb](https://help.imdb.com/article/imdb/general-information/can-i-use-imdb-data-in-my-software/G5JTRESSHJBBHTGX)
+prima dell’uso. I crediti disponibili sono quelli principali del dataset; la
+filmografia mostrata è limitata a 200 titoli. I suggerimenti per genere sono
+calcolati localmente dai dati importati.
+
+Per Rotten Tomatoes la scheda rimanda alla [richiesta di licenza](https://www.rottentomatoes.com/help_desk/licensing).
+L’integrazione richiede le specifiche e le condizioni del servizio concesso in licenza.
+Non vengono richieste password degli account IMDb o Rotten Tomatoes.

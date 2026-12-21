@@ -1,0 +1,593 @@
+import SwiftUI
+import AppKit
+
+enum DetailRoute: Hashable {
+    case media(MediaItem)
+    case embyPerson(EmbyPerson)
+    case imdbPerson(IMDbPerson)
+
+    var title: String {
+        switch self {
+        case .media(let item): return item.title
+        case .embyPerson(let person): return person.Name
+        case .imdbPerson(let person): return person.name
+        }
+    }
+}
+
+enum CreditSource: Hashable, Identifiable {
+    case emby(EmbyPerson)
+    case imdb(IMDbPerson)
+
+    var id: String {
+        switch self {
+        case .emby(let person): return "emby:" + person.id
+        case .imdb(let person): return "imdb:" + person.id
+        }
+    }
+    var name: String {
+        switch self {
+        case .emby(let person): return person.Name
+        case .imdb(let person): return person.name
+        }
+    }
+    var role: String {
+        switch self {
+        case .emby(let person): return person.Role ?? person.Type ?? ""
+        case .imdb(let person):
+            switch person.role {
+            case "director": return "Regia"
+            case "actor", "actress": return "Cast"
+            default: return person.role
+            }
+        }
+    }
+    var route: DetailRoute {
+        switch self {
+        case .emby(let person): return .embyPerson(person)
+        case .imdb(let person): return .imdbPerson(person)
+        }
+    }
+}
+
+enum SuggestedTitle: Identifiable {
+    case library(MediaItem)
+    case imdb(IMDbTitle)
+
+    var id: String {
+        switch self {
+        case .library(let item): return "library:" + item.id
+        case .imdb(let title): return "imdb:" + title.id
+        }
+    }
+}
+
+@MainActor
+final class DetailMetadata: ObservableObject {
+    @Published var community: Double?
+    @Published var critic: Double?
+    @Published var imdbRating: String?
+    @Published var links: [EmbyExternalURL] = []
+    @Published var cast: [CreditSource] = []
+    @Published var similar: [SuggestedTitle] = []
+    @Published var directed: [SuggestedTitle] = []
+    @Published var loading = false
+    private var generation = UUID()
+
+    func load(_ item: MediaItem, store: AppStore) async {
+        let current = UUID()
+        generation = current
+        community = item.communityRating
+        critic = item.criticRating
+        imdbRating = nil
+        links = []
+        cast = []
+        similar = []
+        directed = []
+        loading = true
+        defer { if generation == current { loading = false } }
+
+        let imdb = IMDbLibrary.shared
+        let mapped = imdb.title(id: item.imdbID, name: item.title, year: item.year)
+        if let mapped, !mapped.rating.isEmpty { imdbRating = mapped.rating }
+
+        if item.isRemote && store.connected {
+            guard let details = try? await store.emby.details(item), generation == current, !Task.isCancelled else { return }
+            community = details.CommunityRating ?? community
+            critic = details.CriticRating ?? critic
+            links = details.ExternalUrls ?? []
+            var seenPeople = Set<String>()
+            cast = (details.People ?? []).filter { seenPeople.insert($0.id).inserted }.map { .emby($0) }
+            if item.kind == "Movie" {
+                if let mapped {
+                    similar = imdb.similarByGenre(mapped.id).map { .imdb($0) }
+                    directed = imdb.sameDirector(mapped.id).map { .imdb($0) }
+                    return
+                }
+                async let related = try? store.emby.similar(item)
+                var directors = Set<String>()
+                var films: [MediaItem] = []
+                for person in details.People ?? [] where person.Type?.caseInsensitiveCompare("Director") == .orderedSame {
+                    guard directors.insert(person.id).inserted else { continue }
+                    if let list = try? await store.emby.fromDirector(item, person: person) { films += list }
+                }
+                let suggestions = await related ?? []
+                guard generation == current, !Task.isCancelled else { return }
+                similar = suggestions.filter { $0.id != item.id }.map { .library($0) }
+                var seen = Set<String>()
+                directed = films.filter { seen.insert($0.id).inserted }.map { .library($0) }
+            }
+        } else if let mapped {
+            cast = imdb.cast(mapped.id).map { .imdb($0) }
+            if item.kind == "Movie" || item.kind == "Video" {
+                similar = imdb.similarByGenre(mapped.id).map { .imdb($0) }
+                directed = imdb.sameDirector(mapped.id).map { .imdb($0) }
+            }
+        }
+    }
+}
+
+struct MediaDetailPage: View {
+    @EnvironmentObject var store: AppStore
+    let item: MediaItem
+    let navigate: (DetailRoute) -> Void
+    let play: () -> Void
+    let openSeason: () -> Void
+    let remove: () -> Void
+    @StateObject private var metadata = DetailMetadata()
+
+    private var isEpisode: Bool { item.kind == "Episode" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 26) {
+            if isEpisode {
+                episodeLayout
+            } else {
+                movieLayout
+            }
+            if !metadata.cast.isEmpty {
+                creditShelf(isEpisode ? "Cast dell’episodio" : "Cast e regia")
+            }
+            if !isEpisode {
+                suggestionShelf("Film simili", titles: metadata.similar)
+                suggestionShelf("Dallo stesso regista", titles: metadata.directed)
+            }
+            if !metadata.links.isEmpty {
+                VStack(alignment: .leading, spacing: 9) {
+                    Text("Link esterni").font(.headline).foregroundStyle(LoonaStyle.text)
+                    HStack(spacing: 14) {
+                        ForEach(Array(metadata.links.enumerated()), id: \.offset) { _, entry in
+                            if let url = entry.link {
+                                Link(entry.Name ?? url.host ?? "Link", destination: url)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .task(id: item.id) { await metadata.load(item, store: store) }
+    }
+
+    private var movieLayout: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            ZStack(alignment: .leading) {
+                ArtworkView(item: item, backdrop: true)
+                LinearGradient(stops: [
+                    .init(color: LoonaStyle.background.opacity(0.98), location: 0),
+                    .init(color: LoonaStyle.background.opacity(0.80), location: 0.38),
+                    .init(color: LoonaStyle.background.opacity(0.12), location: 1)
+                ], startPoint: .leading, endPoint: .trailing)
+                VStack(alignment: .leading, spacing: 12) {
+                    DetailEyebrow(text: item.kind == "Movie" ? "FILM" : "VIDEO")
+                    Text(item.title).font(.system(size: 44, weight: .bold)).foregroundStyle(.white).lineLimit(2)
+                    Text(detailSubtitle).font(.system(size: 16, weight: .medium)).foregroundStyle(LoonaStyle.text.opacity(0.85))
+                    ratingBadges
+                    if let overview = item.overview, !overview.isEmpty {
+                        Text(overview).font(.system(size: 15)).foregroundStyle(LoonaStyle.text.opacity(0.88))
+                            .lineLimit(3).frame(maxWidth: 470, alignment: .leading)
+                    }
+                    actions
+                }.padding(26)
+            }
+            .frame(height: 350).clipShape(RoundedRectangle(cornerRadius: 20))
+            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.08)))
+            if let overview = item.overview, !overview.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Informazioni").font(.system(size: 23, weight: .bold)).foregroundStyle(LoonaStyle.text)
+                    Text(overview).font(.system(size: 15)).foregroundStyle(LoonaStyle.muted)
+                        .textSelection(.enabled).frame(maxWidth: 820, alignment: .leading)
+                }
+            }
+        }
+    }
+
+    private var episodeLayout: some View {
+        VStack(alignment: .leading, spacing: 23) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 18) {
+                    episodePreview.frame(minWidth: 340, maxWidth: .infinity)
+                    episodeInfo.frame(width: 290)
+                }
+                VStack(alignment: .leading, spacing: 16) {
+                    episodePreview
+                    episodeInfo
+                }
+            }
+            episodeNavigation
+        }
+    }
+
+    private var episodePreview: some View {
+        Button(action: play) {
+            ZStack {
+                ArtworkView(item: item, backdrop: true)
+                LinearGradient(colors: [.clear, LoonaStyle.background.opacity(0.85)], startPoint: .center, endPoint: .bottom)
+                Image(systemName: "play.fill").font(.system(size: 23, weight: .bold))
+                    .foregroundStyle(LoonaStyle.background).frame(width: 62, height: 62)
+                    .background(LoonaStyle.text, in: Circle())
+                VStack {
+                    Spacer()
+                    if let ticks = item.ticks, ticks > 0 {
+                        let progress = min(1, max(0, Double(item.position ?? 0) / Double(ticks)))
+                        ProgressView(value: progress).tint(LoonaStyle.accent)
+                    }
+                    HStack {
+                        Text((item.position ?? 0) > 0 ? "Riprendi episodio" : "Riproduci episodio")
+                        Spacer()
+                        if let duration = DetailFormat.duration(item.ticks) { Text(duration) }
+                    }.font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                }.padding(16)
+            }
+        }.buttonStyle(.plain)
+            .aspectRatio(16 / 9, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 17))
+            .accessibilityLabel("Riproduci \(item.title)")
+    }
+
+    private var episodeInfo: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            DetailEyebrow(text: episodeLabel)
+            Text(item.title).font(.system(size: 34, weight: .bold)).foregroundStyle(LoonaStyle.text)
+            if let series = item.seriesName {
+                Button(action: openSeason) {
+                    Label(series, systemImage: "tv")
+                }.buttonStyle(.plain).foregroundStyle(LoonaStyle.accent)
+            }
+            if let overview = item.overview, !overview.isEmpty {
+                Text(overview).font(.system(size: 15)).foregroundStyle(LoonaStyle.muted).textSelection(.enabled)
+            }
+            ratingBadges
+            actions
+        }
+        .padding(18).frame(maxWidth: .infinity, alignment: .leading)
+        .background(LoonaStyle.panel, in: RoundedRectangle(cornerRadius: 17))
+    }
+
+    private var episodeLabel: String {
+        if let season = item.parentIndex, let episode = item.index {
+            return String(format: "S%02d E%02d · EPISODIO", season, episode)
+        }
+        return "EPISODIO"
+    }
+
+    private var detailSubtitle: String {
+        [item.subtitle, DetailFormat.duration(item.ticks)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private var actions: some View {
+        HStack(spacing: 9) {
+            Button(action: play) {
+                Label((item.position ?? 0) > 0 && !item.watched ? "Riprendi" : "Riproduci", systemImage: "play.fill")
+            }.buttonStyle(LoonaActionStyle(primary: true))
+            Button { Task { await store.toggleWatched(item) } } label: {
+                Label(item.watched ? "Visto" : "Segna visto", systemImage: item.watched ? "checkmark.circle.fill" : "checkmark.circle")
+            }.buttonStyle(LoonaActionStyle())
+            Menu {
+                if item.isRemote && item.canDownload {
+                    Button("Scarica sul Mac") { Task { await store.download(item) } }.disabled(store.busy)
+                }
+                if !item.isRemote { Button("Rimuovi dalla libreria", role: .destructive, action: remove) }
+            } label: {
+                Image(systemName: "ellipsis").padding(8)
+            }.menuStyle(.borderlessButton).fixedSize()
+        }
+    }
+
+    @ViewBuilder private var ratingBadges: some View {
+        HStack(spacing: 9) {
+            if let rating = metadata.imdbRating {
+                DetailRating(label: "IMDb", value: "\(rating) / 10", color: .yellow)
+            }
+            if let rating = metadata.community, (0...10).contains(rating) {
+                DetailRating(label: "Community Emby", value: String(format: "%.1f / 10", rating), color: .yellow)
+            }
+            if let rating = metadata.critic, (0...100).contains(rating) {
+                DetailRating(label: "Critica Emby", value: String(format: "%.0f%%", rating), color: LoonaStyle.accent)
+            }
+        }
+    }
+
+    @ViewBuilder private var episodeNavigation: some View {
+        let siblings = episodeSiblings
+        if let index = siblings.firstIndex(where: { $0.id == item.id }) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Naviga tra gli episodi").font(.system(size: 23, weight: .bold)).foregroundStyle(LoonaStyle.text)
+                HStack(spacing: 12) {
+                    if index > 0 { episodeLink(siblings[index - 1], label: "Precedente") }
+                    if index + 1 < siblings.count { episodeLink(siblings[index + 1], label: "Successivo") }
+                }
+                Button(action: openSeason) {
+                    Label("Tutti gli episodi della stagione", systemImage: "list.bullet")
+                }.buttonStyle(.plain).foregroundStyle(LoonaStyle.accent)
+            }
+        }
+    }
+
+    private var episodeSiblings: [MediaItem] {
+        store.remote.filter {
+            $0.kind == "Episode" && (item.seasonID != nil
+                ? $0.seasonID == item.seasonID
+                : $0.seriesID == item.seriesID && $0.parentIndex == item.parentIndex)
+        }.sorted { ($0.index ?? Int.max) < ($1.index ?? Int.max) }
+    }
+
+    private func episodeLink(_ episode: MediaItem, label: String) -> some View {
+        Button { navigate(.media(episode)) } label: {
+            HStack(spacing: 12) {
+                ArtworkView(item: episode, backdrop: true).frame(width: 108, height: 62)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(label.uppercased()).font(.system(size: 10, weight: .bold)).tracking(1).foregroundStyle(LoonaStyle.accent)
+                    Text(episode.title).font(.system(size: 15, weight: .semibold)).foregroundStyle(LoonaStyle.text).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").foregroundStyle(LoonaStyle.muted)
+            }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                .background(LoonaStyle.panel, in: RoundedRectangle(cornerRadius: 14))
+        }.buttonStyle(.plain)
+    }
+
+    private func creditShelf(_ title: String) -> some View {
+        VStack(alignment: .leading, spacing: 13) {
+            Text(title).font(.system(size: 23, weight: .bold)).foregroundStyle(LoonaStyle.text)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 15) {
+                    ForEach(metadata.cast) { person in
+                        Button { navigate(person.route) } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                CreditPortrait(source: person).frame(width: 108, height: 132)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                Text(person.name).font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(LoonaStyle.text).lineLimit(2)
+                                Text(person.role).font(.system(size: 12)).foregroundStyle(LoonaStyle.muted).lineLimit(1)
+                            }.frame(width: 108, alignment: .leading)
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func suggestionShelf(_ title: String, titles: [SuggestedTitle]) -> some View {
+        if !titles.isEmpty {
+            VStack(alignment: .leading, spacing: 13) {
+                Text(title).font(.system(size: 23, weight: .bold)).foregroundStyle(LoonaStyle.text)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 14) {
+                        ForEach(titles) { suggestion in
+                            switch suggestion {
+                            case .library(let item):
+                                Button { navigate(.media(item)) } label: {
+                                    LandscapeTitleCard(item: item).frame(width: 205)
+                                }.buttonStyle(.plain)
+                            case .imdb(let title):
+                                if let local = (store.remote + store.local).first(where: { $0.imdbID == title.id }) {
+                                    Button { navigate(.media(local)) } label: {
+                                        LandscapeTitleCard(item: local).frame(width: 205)
+                                    }.buttonStyle(.plain)
+                                } else {
+                                    Link(destination: title.link) {
+                                        ExternalTitleCard(title: title).frame(width: 205)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+enum DetailFormat {
+    static func duration(_ ticks: Int64?) -> String? {
+        guard let ticks, ticks > 0 else { return nil }
+        let minutes = Int(ticks / 600_000_000)
+        guard minutes > 0 else { return nil }
+        return minutes >= 60 ? "\(minutes / 60) h \(String(format: "%02d", minutes % 60)) min" : "\(minutes) min"
+    }
+}
+
+struct DetailEyebrow: View {
+    let text: String
+    var body: some View {
+        Text(text).font(.system(size: 10, weight: .bold)).tracking(1.3)
+            .foregroundStyle(LoonaStyle.accent).padding(.horizontal, 10).padding(.vertical, 5)
+            .background(LoonaStyle.accent.opacity(0.16), in: Capsule())
+    }
+}
+
+struct DetailRating: View {
+    let label: String
+    let value: String
+    let color: Color
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).font(.system(size: 11, weight: .medium)).foregroundStyle(LoonaStyle.muted)
+            Text(value).font(.system(size: 17, weight: .bold)).foregroundStyle(color)
+        }.padding(.horizontal, 12).padding(.vertical, 8)
+            .background(LoonaStyle.surface.opacity(0.94), in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+struct LandscapeTitleCard: View {
+    let item: MediaItem
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ArtworkView(item: item, backdrop: true).aspectRatio(16 / 9, contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: 11))
+            Text(item.title).font(.system(size: 15, weight: .semibold)).foregroundStyle(LoonaStyle.text).lineLimit(1)
+            Text(item.subtitle).font(.system(size: 12)).foregroundStyle(LoonaStyle.muted).lineLimit(1)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct ExternalTitleCard: View {
+    let title: IMDbTitle
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ZStack {
+                LinearGradient(colors: [.indigo.opacity(0.55), LoonaStyle.panel], startPoint: .topLeading, endPoint: .bottomTrailing)
+                Image(systemName: "film").font(.system(size: 25)).foregroundStyle(LoonaStyle.muted)
+            }.aspectRatio(16 / 9, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 11))
+            Text(title.title).font(.system(size: 15, weight: .semibold)).foregroundStyle(LoonaStyle.text).lineLimit(1)
+            Text("\(title.year) · IMDb ↗").font(.system(size: 12)).foregroundStyle(LoonaStyle.muted)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct CreditPortrait: View {
+    @EnvironmentObject var store: AppStore
+    let source: CreditSource
+    @State private var image: NSImage?
+
+    private var initials: String {
+        source.name.split(separator: " ").prefix(2).compactMap(\.first).map { String($0) }.joined()
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack {
+                LinearGradient(colors: [.indigo.opacity(0.65), LoonaStyle.panel],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                if let image {
+                    Image(nsImage: image).resizable().scaledToFill()
+                        .frame(width: geometry.size.width, height: geometry.size.height).clipped()
+                } else {
+                    Text(initials).font(.system(size: min(geometry.size.width * 0.30, 48), weight: .semibold))
+                        .foregroundStyle(LoonaStyle.text.opacity(0.8))
+                }
+            }
+        }
+        .task(id: source.id) {
+            image = nil
+            guard case .emby(let person) = source, let id = person.Id, store.connected else { return }
+            let key = "\(store.emby.base?.absoluteString ?? "")|person|\(id)"
+            if let cached = ArtworkCache.shared.image(for: key) {
+                image = cached
+                return
+            }
+            if let data = try? await store.emby.personImageData(id), !Task.isCancelled,
+               let loaded = NSImage(data: data) {
+                ArtworkCache.shared.store(loaded, for: key)
+                image = loaded
+            }
+        }
+    }
+}
+
+struct PersonDetailPage: View {
+    @EnvironmentObject var store: AppStore
+    let source: CreditSource
+    let navigate: (DetailRoute) -> Void
+    @State private var libraryTitles: [MediaItem] = []
+    @State private var imdbTitles: [IMDbTitle] = []
+    @State private var filter = "Tutti"
+    @State private var loading = false
+    @State private var failed = false
+
+    private let columns = [GridItem(.adaptive(minimum: 150, maximum: 220), spacing: 18, alignment: .top)]
+
+    private func matches(_ type: String) -> Bool {
+        switch filter {
+        case "Film": return type == "Movie" || type == "movie" || type == "tvMovie"
+        case "Serie TV": return type == "Series" || type == "tvSeries" || type == "tvMiniSeries"
+        default: return true
+        }
+    }
+
+    private var visibleLibrary: [MediaItem] { libraryTitles.filter { matches($0.kind) } }
+    private var visibleIMDb: [IMDbTitle] { imdbTitles.filter { matches($0.type) } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            HStack(alignment: .bottom, spacing: 24) {
+                CreditPortrait(source: source).frame(width: 170, height: 210)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                VStack(alignment: .leading, spacing: 9) {
+                    DetailEyebrow(text: "PERSONA")
+                    Text(source.name).font(.system(size: 38, weight: .bold)).foregroundStyle(LoonaStyle.text)
+                    if !source.role.isEmpty {
+                        Text(source.role).font(.system(size: 16)).foregroundStyle(LoonaStyle.muted)
+                    }
+                    if case .imdb(let person) = source {
+                        Link("Profilo IMDb ↗", destination: person.link).font(.system(size: 14, weight: .medium))
+                    }
+                }.padding(.bottom, 8)
+                Spacer(minLength: 0)
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(LinearGradient(colors: [LoonaStyle.panel, LoonaStyle.background],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                        in: RoundedRectangle(cornerRadius: 20))
+
+            HStack {
+                Text("Filmografia").font(.system(size: 25, weight: .bold)).foregroundStyle(LoonaStyle.text)
+                Spacer()
+                Picker("Filtra filmografia", selection: $filter) {
+                    ForEach(["Tutti", "Film", "Serie TV"], id: \.self) { Text($0).tag($0) }
+                }.pickerStyle(.segmented).frame(width: 240)
+            }
+            if loading {
+                ProgressView().frame(maxWidth: .infinity).padding(30)
+            } else if visibleLibrary.isEmpty && visibleIMDb.isEmpty {
+                Text(failed ? "Impossibile caricare la filmografia dal server." : "Nessun titolo disponibile per questa selezione.")
+                    .foregroundStyle(LoonaStyle.muted).padding(.vertical, 16)
+            } else {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
+                    ForEach(visibleLibrary) { item in
+                        Button { navigate(.media(item)) } label: { MediaCard(item: item) }.buttonStyle(.plain)
+                    }
+                    ForEach(visibleIMDb) { title in
+                        if let item = (store.remote + store.local).first(where: { $0.imdbID == title.id }) {
+                            Button { navigate(.media(item)) } label: { MediaCard(item: item) }.buttonStyle(.plain)
+                        } else {
+                            Link(destination: title.link) { ExternalTitleCard(title: title) }
+                        }
+                    }
+                }
+            }
+        }
+        .task(id: source.id) {
+            libraryTitles = []
+            imdbTitles = []
+            failed = false
+            filter = "Tutti"
+            loading = true
+            defer { loading = false }
+            switch source {
+            case .emby(let person):
+                guard store.connected else { failed = true; return }
+                do {
+                    let titles = try await store.emby.personFilmography(person)
+                    if !Task.isCancelled { libraryTitles = titles }
+                } catch {
+                    if !Task.isCancelled { failed = true }
+                }
+            case .imdb(let person):
+                imdbTitles = IMDbLibrary.shared.filmography(person.id)
+            }
+        }
+    }
+}
