@@ -12,9 +12,22 @@ struct MediaItem: Identifiable, Codable, Hashable {
     var position: Int64?
     var watched: Bool = false
     var canDownload: Bool = false
+    var seriesID: String?
+    var seasonID: String?
+    var parentID: String?
+    var seriesName: String?
+    var index: Int?
+    var parentIndex: Int?
+    var sortName: String?
     var isRemote: Bool { filePath == nil }
+    var isContainer: Bool { isRemote && (kind == "Series" || kind == "Season") }
     var subtitle: String {
-        [year.map(String.init), kind == "Video" ? nil : kind].compactMap { $0 }.joined(separator: " · ")
+        if kind == "Episode" {
+            let number = parentIndex.flatMap { season in index.map { String(format: "S%02d E%02d", season, $0) } }
+            return [seriesName, number].compactMap { $0 }.joined(separator: " · ")
+        }
+        if kind == "Season", let index { return index == 0 ? "Speciali" : "Stagione \(index)" }
+        return [year.map(String.init), kind == "Video" ? nil : kind].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -27,6 +40,13 @@ struct RemoteItem: Decodable {
     let Overview: String?
     let ImageTags: [String: String]?
     let RunTimeTicks: Int64?
+    let SeriesId: String?
+    let SeasonId: String?
+    let ParentId: String?
+    let SeriesName: String?
+    let IndexNumber: Int?
+    let ParentIndexNumber: Int?
+    let SortName: String?
     let UserData: UserState?
     struct UserState: Decodable {
         let PlaybackPositionTicks: Int64?
@@ -35,11 +55,16 @@ struct RemoteItem: Decodable {
     var item: MediaItem {
         MediaItem(id: Id, title: Name, kind: Type ?? "Video", imageTag: ImageTags?["Primary"],
                   year: ProductionYear, overview: Overview, ticks: RunTimeTicks,
-                  position: UserData?.PlaybackPositionTicks, watched: UserData?.Played ?? false, canDownload: CanDownload ?? false)
+                  position: UserData?.PlaybackPositionTicks, watched: UserData?.Played ?? false, canDownload: CanDownload ?? false,
+                  seriesID: SeriesId, seasonID: SeasonId, parentID: ParentId, seriesName: SeriesName,
+                  index: IndexNumber, parentIndex: ParentIndexNumber, sortName: SortName)
     }
 }
 
-struct ItemList: Decodable { let Items: [RemoteItem] }
+struct ItemList: Decodable {
+    let Items: [RemoteItem]
+    let TotalRecordCount: Int?
+}
 struct LoginResult: Decodable {
     struct UserInfo: Decodable { let Id: String }
     let User: UserInfo
@@ -62,5 +87,33 @@ enum ClientError: LocalizedError {
     case message(String)
     var errorDescription: String? {
         switch self { case .message(let message): return message }
+    }
+}
+
+enum LibraryCatalog {
+    static func alphabetical(_ items: [MediaItem]) -> [MediaItem] {
+        items.sorted {
+            let comparison = ($0.sortName ?? $0.title).localizedStandardCompare($1.sortName ?? $1.title)
+            return comparison == .orderedSame ? $0.id < $1.id : comparison == .orderedAscending
+        }
+    }
+
+    static func children(of parent: MediaItem, in items: [MediaItem]) -> [MediaItem] {
+        let children: [MediaItem]
+        if parent.kind == "Series" {
+            let seasons = items.filter { $0.kind == "Season" && ($0.seriesID == parent.id || $0.parentID == parent.id) }
+            children = seasons.isEmpty
+                ? items.filter { $0.kind == "Episode" && $0.seriesID == parent.id }
+                : seasons
+        } else if parent.kind == "Season" {
+            children = items.filter { $0.kind == "Episode" && ($0.seasonID == parent.id || $0.parentID == parent.id) }
+        } else { return [] }
+        return children.sorted {
+            if $0.kind == "Episode", $0.parentIndex != $1.parentIndex {
+                return ($0.parentIndex ?? Int.max) < ($1.parentIndex ?? Int.max)
+            }
+            if $0.index != $1.index { return ($0.index ?? Int.max) < ($1.index ?? Int.max) }
+            return ($0.sortName ?? $0.title).localizedStandardCompare($1.sortName ?? $1.title) == .orderedAscending
+        }
     }
 }

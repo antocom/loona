@@ -18,18 +18,20 @@ struct LoonaApp: App {
 }
 
 enum LibrarySection: String, CaseIterable, Identifiable {
-    case all = "Tutta la libreria"
+    case home = "Panoramica"
+    case movies = "Film"
+    case series = "Serie TV"
+    case local = "Video personali"
     case continueWatching = "Continua a guardare"
-    case local = "Sul Mac"
-    case server = "Server Emby"
     case watched = "Già visti"
     var id: String { rawValue }
     var icon: String {
         switch self {
-        case .all: return "square.grid.2x2"
-        case .continueWatching: return "play.circle"
+        case .home: return "house"
+        case .movies: return "film"
+        case .series: return "tv"
         case .local: return "folder"
-        case .server: return "server.rack"
+        case .continueWatching: return "play.circle"
         case .watched: return "checkmark.circle"
         }
     }
@@ -37,24 +39,64 @@ enum LibrarySection: String, CaseIterable, Identifiable {
 
 struct LibraryView: View {
     @EnvironmentObject var store: AppStore
-    @State private var section: LibrarySection? = .all
+    @State private var section: LibrarySection? = .home
+    @State private var path: [MediaItem] = []
     @State private var search = ""
     @State private var connecting = false
     @State private var showingPlayer = false
     @State private var pendingPlay: MediaItem?
-    private var current: LibrarySection { section ?? .all }
-    private var items: [MediaItem] {
-        let all = store.local + store.remote
-        let filtered: [MediaItem]
-        switch current {
-        case .all: filtered = all
-        case .local: filtered = store.local
-        case .server: filtered = store.remote
-        case .watched: filtered = all.filter(\.watched)
-        case .continueWatching: filtered = all.filter { ($0.position ?? 0) > 0 && !$0.watched }
-        }
-        return filtered.filter { search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) }
+    private var current: LibrarySection { section ?? .home }
+    private var all: [MediaItem] { store.local + store.remote }
+
+    private func matches(_ item: MediaItem) -> Bool {
+        search.isEmpty || item.title.localizedCaseInsensitiveContains(search)
+            || (item.seriesName?.localizedCaseInsensitiveContains(search) ?? false)
     }
+
+    private func collection(_ section: LibrarySection) -> [MediaItem] {
+        let items: [MediaItem]
+        switch section {
+        case .home:
+            items = all.filter { !$0.isContainer || $0.kind == "Series" }
+        case .movies:
+            items = all.filter { $0.kind == "Movie" }
+        case .series:
+            items = store.remote.filter { $0.kind == "Series" }
+        case .local:
+            items = store.local
+        case .watched:
+            items = all.filter { $0.watched && !$0.isContainer }
+        case .continueWatching:
+            items = all.filter { ($0.position ?? 0) > 0 && !$0.watched && !$0.isContainer }
+        }
+        return LibraryCatalog.alphabetical(items)
+    }
+
+    private var visibleItems: [MediaItem] {
+        let items: [MediaItem]
+        if let parent = path.last {
+            items = LibraryCatalog.children(of: parent, in: store.remote)
+        } else {
+            items = collection(current)
+        }
+        return items.filter(matches)
+    }
+
+    private func open(_ item: MediaItem) {
+        if item.isContainer {
+            path.append(item)
+            search = ""
+        } else {
+            store.selected = item
+        }
+    }
+
+    private func go(to section: LibrarySection) {
+        path = []
+        search = ""
+        self.section = section
+    }
+
     var body: some View {
         NavigationSplitView {
             List(selection: $section) {
@@ -74,47 +116,59 @@ struct LibraryView: View {
             .navigationSplitViewColumnWidth(min: 190, ideal: 220)
         } detail: {
             VStack(alignment: .leading, spacing: 0) {
+                if !path.isEmpty {
+                    HStack(spacing: 8) {
+                        Button { path.removeLast(); search = "" } label: {
+                            Label("Indietro", systemImage: "chevron.left")
+                        }
+                        Button(current.rawValue) { path = []; search = "" }.buttonStyle(.link)
+                        ForEach(Array(path.enumerated()), id: \.element.id) { index, item in
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                            if index == path.count - 1 {
+                                Text(item.title).foregroundStyle(.secondary)
+                            } else {
+                                Button(item.title) { path = Array(path.prefix(index + 1)); search = "" }.buttonStyle(.link)
+                            }
+                        }
+                    }.padding(.horizontal, 24).padding(.top, 16)
+                }
                 HStack(alignment: .bottom) {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(current.rawValue).font(.system(size: 30, weight: .bold))
-                        Text("\(items.count) elementi").foregroundStyle(.secondary)
+                        Text(path.last?.title ?? current.rawValue).font(.system(size: 30, weight: .bold))
+                        if current != .home || !path.isEmpty || !search.isEmpty {
+                            Text("\(visibleItems.count) elementi").foregroundStyle(.secondary)
+                        }
                     }
                     Spacer()
                     Button { store.importFiles() } label: { Label("Importa", systemImage: "plus") }
-                    if current == .server {
-                        Button { if store.connected { Task { await store.refresh() } } else { connecting = true } } label: {
-                            Label(store.connected ? "Aggiorna" : "Collega", systemImage: store.connected ? "arrow.clockwise" : "link")
-                        }
+                    if store.connected {
+                        Button { Task { await store.refresh() } } label: { Label("Aggiorna", systemImage: "arrow.clockwise") }
                     }
                 }.padding(24)
                 Divider()
-                if items.isEmpty {
-                    VStack(spacing: 14) {
-                        Image(systemName: current.icon).font(.system(size: 44)).foregroundStyle(.secondary)
-                        Text(search.isEmpty ? "Nessun video disponibile" : "Nessun risultato").font(.title2.bold())
-                        if search.isEmpty {
-                            Text(current == .server && !store.connected ? "Collega il tuo server Emby per vedere la libreria." : "Importa video dal Mac o collega un server Emby.")
-                                .foregroundStyle(.secondary).multilineTextAlignment(.center)
-                            HStack {
-                                Button("Importa video") { store.importFiles() }
-                                Button("Collega Emby") { connecting = true }
-                            }
-                        }
-                    }.frame(maxWidth: .infinity, maxHeight: .infinity).padding()
+                if current == .home && path.isEmpty && search.isEmpty {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 28) {
+                            homeRow(.continueWatching)
+                            homeRow(.movies)
+                            homeRow(.series)
+                            homeRow(.local)
+                            if all.isEmpty { emptyState }
+                        }.padding(24)
+                    }
+                } else if visibleItems.isEmpty {
+                    emptyState
                 } else {
                     ScrollView {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 220), spacing: 18)], alignment: .leading, spacing: 22) {
-                            ForEach(items) { item in
-                                Button { store.selected = item } label: { MediaCard(item: item) }
-                                    .buttonStyle(.plain)
-                            }
+                            ForEach(visibleItems) { item in card(item) }
                         }.padding(24)
                     }
                 }
             }
-            .searchable(text: $search, prompt: "Cerca un titolo")
+            .searchable(text: $search, prompt: "Cerca in questa sezione")
         }
-        .onChange(of: section) { _ in search = "" }
+        .onChange(of: section) { _ in path = []; search = "" }
         .sheet(isPresented: $connecting) { ConnectionView().environmentObject(store) }
         .sheet(item: $store.selected, onDismiss: {
             if let item = pendingPlay {
@@ -139,6 +193,43 @@ struct LibraryView: View {
         .overlay(alignment: .topTrailing) {
             if store.busy { ProgressView().controlSize(.small).padding() }
         }
+    }
+
+    private func card(_ item: MediaItem) -> some View {
+        Button { open(item) } label: { MediaCard(item: item) }.buttonStyle(.plain)
+    }
+
+    @ViewBuilder private func homeRow(_ section: LibrarySection) -> some View {
+        let items = collection(section)
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Label(section.rawValue, systemImage: section.icon).font(.title2.bold())
+                    Spacer()
+                    Button("Mostra tutti") { go(to: section) }.buttonStyle(.link)
+                }
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: 16) {
+                        ForEach(items.prefix(20)) { item in card(item).frame(width: 155) }
+                    }
+                }
+            }
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 14) {
+            Image(systemName: current.icon).font(.system(size: 44)).foregroundStyle(.secondary)
+            Text(search.isEmpty ? "Nessun elemento disponibile" : "Nessun risultato").font(.title2.bold())
+            if search.isEmpty && path.isEmpty {
+                HStack {
+                    Button("Importa video") { store.importFiles() }
+                    Button(store.connected ? "Aggiorna Emby" : "Collega Emby") {
+                        if store.connected { Task { await store.refresh() } } else { connecting = true }
+                    }
+                }
+            }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity).padding()
     }
 }
 

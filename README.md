@@ -7,6 +7,7 @@ Client indipendente per la propria libreria video e per server Emby con account 
 - Importazione di file e cartelle locali, miniature, ricerca e libreria persistente.
 - Riproduzione nativa con controlli macOS, ripresa e stato visto.
 - Accesso a un server Emby tramite indirizzo e credenziali, catalogo con copertine e descrizioni.
+- Panoramica con sezioni separate per film, serie TV e video personali. Navigazione per serie, stagione ed episodio in ordine numerico.
 - Riproduzione dal server, aggiornamento dello stato visto e comunicazione dei progressi.
 - Download dei file consentiti dal server per la riproduzione locale.
 

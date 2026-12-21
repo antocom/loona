@@ -61,14 +61,27 @@ final class EmbyService {
     func disconnect() { base = nil; token = ""; userID = "" }
 
     func items() async throws -> [MediaItem] {
-        let query = [
-            URLQueryItem(name: "Recursive", value: "true"),
-            URLQueryItem(name: "IncludeItemTypes", value: "Movie,Episode,Video,MusicVideo"),
-            URLQueryItem(name: "Fields", value: "Overview,MediaSources"),
-            URLQueryItem(name: "SortBy", value: "SortName")
-        ]
-        let data = try await send(endpoint("Users/\(userID)/Items", query))
-        return try JSONDecoder().decode(ItemList.self, from: data).Items.map(\.item)
+        let pageSize = 200
+        var result: [MediaItem] = []
+        var seen = Set<String>()
+        while true {
+            let query = [
+                URLQueryItem(name: "Recursive", value: "true"),
+                URLQueryItem(name: "IncludeItemTypes", value: "Movie,Series,Season,Episode,Video,MusicVideo"),
+                URLQueryItem(name: "Fields", value: "Overview,SortName,ParentId"),
+                URLQueryItem(name: "SortBy", value: "SortName"),
+                URLQueryItem(name: "EnableUserData", value: "true"),
+                URLQueryItem(name: "StartIndex", value: String(result.count)),
+                URLQueryItem(name: "Limit", value: String(pageSize))
+            ]
+            let data = try await send(endpoint("Users/\(userID)/Items", query))
+            let page = try JSONDecoder().decode(ItemList.self, from: data)
+            let fresh = page.Items.map(\.item).filter { seen.insert($0.id).inserted }
+            result.append(contentsOf: fresh)
+            if fresh.isEmpty || page.Items.count < pageSize ||
+                (page.TotalRecordCount.map { result.count >= $0 } ?? false) { break }
+        }
+        return result
     }
 
     func imageURL(_ item: MediaItem) -> URL? {

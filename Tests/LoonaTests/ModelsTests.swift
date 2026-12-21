@@ -33,4 +33,28 @@ final class ModelsTests: XCTestCase {
         }
         XCTAssertEqual(AppStore.videoFiles(in: [root]).map(\.lastPathComponent), ["movie.MP4"])
     }
+    func testSeriesNavigationAndEpisodeOrder() throws {
+        let series = MediaItem(id: "s", title: "Serie", kind: "Series")
+        let season = MediaItem(id: "s2", title: "Stagione 2", kind: "Season", seriesID: "s", index: 2)
+        let first = MediaItem(id: "s1", title: "Stagione 1", kind: "Season", parentID: "s", index: 1)
+        let episode2 = MediaItem(id: "e2", title: "Secondo", kind: "Episode", seasonID: "s1", index: 2)
+        let episode1 = MediaItem(id: "e1", title: "Primo", kind: "Episode", seasonID: "s1", index: 1)
+        let other = MediaItem(id: "m", title: "Film", kind: "Movie")
+        let catalog = [episode2, other, season, series, episode1, first]
+        XCTAssertEqual(LibraryCatalog.children(of: series, in: catalog).map(\.id), ["s1", "s2"])
+        XCTAssertEqual(LibraryCatalog.children(of: first, in: catalog).map(\.id), ["e1", "e2"])
+        XCTAssertTrue(LibraryCatalog.children(of: other, in: catalog).isEmpty)
+    }
+
+    func testEpisodeMetadataDecoding() throws {
+        let json = """
+        {"Id":"e","Name":"Episodio","Type":"Episode","SeriesId":"s","SeasonId":"t",
+         "SeriesName":"Serie","IndexNumber":3,"ParentIndexNumber":2}
+        """
+        let episode = try JSONDecoder().decode(RemoteItem.self, from: Data(json.utf8)).item
+        XCTAssertEqual(episode.seriesID, "s")
+        XCTAssertEqual(episode.seasonID, "t")
+        XCTAssertEqual(episode.subtitle, "Serie · S02 E03")
+    }
+
 }
