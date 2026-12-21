@@ -266,7 +266,7 @@ final class IMDbLibrary: ObservableObject {
             SELECT DISTINCT t.id,t.title,t.year,t.type,coalesce(r.rating,''),coalesce(r.votes,'')
             FROM titles t LEFT JOIN ratings r ON r.id=t.id
             WHERE t.id IN (SELECT titleID FROM principals WHERE personID=? UNION SELECT titleID FROM directors WHERE personID=?)
-            AND t.type IN ('movie','tvSeries','tvMiniSeries') ORDER BY t.year DESC LIMIT 200
+            AND t.type IN ('movie','tvSeries','tvMiniSeries') ORDER BY t.year DESC
             """, [personID, personID]).map(Self.titleRow) ?? []
     }
 
@@ -276,7 +276,7 @@ final class IMDbLibrary: ObservableObject {
             FROM titles t LEFT JOIN ratings r ON r.id=t.id
             WHERE t.type='movie' AND t.id<>? AND t.id IN (
                 SELECT d.titleID FROM directors d WHERE d.personID IN (SELECT personID FROM directors WHERE titleID=?))
-            ORDER BY CAST(r.votes AS INTEGER) DESC LIMIT 12
+            ORDER BY CAST(r.votes AS INTEGER) DESC
             """, [titleID, titleID]).map(Self.titleRow) ?? []
     }
 
@@ -295,9 +295,40 @@ final class IMDbLibrary: ObservableObject {
 
 struct DataSourcesPreferences: View {
     @ObservedObject private var imdb = IMDbLibrary.shared
+    @AppStorage("tmdbAPIKey") private var tmdbKey = ""
+    @State private var tmdbStatus = ""
+    @State private var checkingTMDB = false
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Fonti dei dati").font(.system(size: 24, weight: .bold)).foregroundStyle(LoonaStyle.text)
+            VStack(alignment: .leading, spacing: 9) {
+                Text("The Movie Database · TMDB").font(.headline).foregroundStyle(LoonaStyle.text)
+                Text("Per esplorare film, registi e filmografie anche fuori dalla libreria, inserisci la chiave API v3 di TMDB.")
+                    .font(.system(size: 13)).foregroundStyle(LoonaStyle.muted)
+                SecureField("Chiave API v3", text: $tmdbKey).textFieldStyle(.roundedBorder)
+                    .onChange(of: tmdbKey) { _ in tmdbStatus = "" }
+                HStack {
+                    Link("Richiedi una chiave", destination: URL(string: "https://www.themoviedb.org/settings/api")!)
+                    Button("Verifica collegamento") {
+                        let key = tmdbKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                        checkingTMDB = true
+                        Task {
+                            defer { checkingTMDB = false }
+                            do {
+                                try await TMDBCatalog.validate(key: key)
+                                tmdbStatus = "Collegamento riuscito."
+                            } catch {
+                                tmdbStatus = "Collegamento non riuscito. Controlla la chiave e la connessione."
+                            }
+                        }
+                    }.disabled(tmdbKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || checkingTMDB)
+                }
+                if checkingTMDB { ProgressView().controlSize(.small) }
+                if !tmdbStatus.isEmpty { Text(tmdbStatus).font(.caption).foregroundStyle(LoonaStyle.muted) }
+                Text("This product uses the TMDB API but is not endorsed or certified by TMDB.")
+                    .font(.caption2).foregroundStyle(LoonaStyle.muted)
+            }
+            Divider()
             VStack(alignment: .leading, spacing: 9) {
                 Text("IMDb").font(.headline).foregroundStyle(LoonaStyle.text)
                 Text("Per uso personale non commerciale puoi importare i dataset ufficiali in formato TSV o TSV.GZ. Servono title.basics, title.ratings, title.crew, title.principals e name.basics nella stessa cartella.")
@@ -323,7 +354,6 @@ struct DataSourcesPreferences: View {
                     .font(.system(size: 13)).foregroundStyle(LoonaStyle.muted)
                 Link("Richiedi licenza", destination: URL(string: "https://www.rottentomatoes.com/help_desk/licensing")!)
             }
-            Spacer(minLength: 0)
         }
     }
 }

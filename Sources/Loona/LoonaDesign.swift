@@ -150,13 +150,14 @@ struct MediaCard: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
         .onHover { hovered = $0 }
     }
 }
 
 struct FeatureBanner: View {
     let item: MediaItem
-    let open: () -> Void
+    var open: (() -> Void)? = nil
     let play: () -> Void
     var seriesEpisodes = false
     var canPlay = true
@@ -181,22 +182,23 @@ struct FeatureBanner: View {
                 }
                 if let overview = item.overview, !overview.isEmpty {
                     Text(overview).font(.system(size: 14)).foregroundStyle(LoonaStyle.text.opacity(0.82))
-                        .lineLimit(2).frame(maxWidth: 430, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 560, alignment: .leading).textSelection(.enabled)
                 }
                 HStack(spacing: 10) {
-                    Button(action: item.isContainer && !seriesEpisodes ? open : play) {
+                    Button(action: item.isContainer && !seriesEpisodes ? (open ?? play) : play) {
                         Label(seriesEpisodes ? "Riproduci episodio" : (item.isContainer ? "Esplora" : ((item.position ?? 0) > 0 && !item.watched ? "Riprendi" : "Riproduci")),
                               systemImage: item.isContainer && !seriesEpisodes ? "chevron.right" : "play.fill")
                     }.buttonStyle(LoonaActionStyle(primary: true))
-                        .disabled(seriesEpisodes && !canPlay)
-                    if !item.isContainer && !seriesEpisodes {
+                        .disabled((seriesEpisodes && !canPlay) || (item.isContainer && !seriesEpisodes && open == nil))
+                    if !item.isContainer && !seriesEpisodes, let open {
                         Button(action: open) { Label("Dettagli", systemImage: "ellipsis") }
                             .buttonStyle(LoonaActionStyle())
                     }
                 }.padding(.top, 3)
             }.padding(26)
         }
-        .frame(height: 300)
+        .frame(minHeight: 300)
         .clipShape(RoundedRectangle(cornerRadius: 20))
         .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.08)))
     }
@@ -217,6 +219,7 @@ struct ResumeRow: View {
                 }
             }
         }
+        .contentShape(Rectangle())
     }
 }
 
@@ -330,6 +333,8 @@ struct WelcomeLayoutView: View {
 struct LoonaPreferences: View {
     @AppStorage("navigationLayout") private var layoutRaw = NavigationLayout.top.rawValue
     @AppStorage("hasChosenNavigationLayout") private var hasChosen = false
+    @AppStorage("seriesThemeEnabled") private var themeEnabled = true
+    @AppStorage("seriesThemeVolume") private var themeVolume = 0.25
     private var selection: Binding<NavigationLayout> {
         Binding(get: { NavigationLayout(rawValue: layoutRaw) ?? .top },
                 set: { layoutRaw = $0.rawValue; hasChosen = true })
@@ -343,17 +348,50 @@ struct LoonaPreferences: View {
             }
             .padding(24).tabItem { Label("Navigazione", systemImage: "sidebar.left") }
 
-            DataSourcesPreferences()
-                .padding(24).tabItem { Label("Dati", systemImage: "externaldrive") }
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Temi delle serie").font(.system(size: 24, weight: .bold)).foregroundStyle(LoonaStyle.text)
+                Toggle("Riproduci il tema nel dettaglio della serie", isOn: $themeEnabled)
+                Text("Il tema viene riprodotto quando è disponibile sul server Emby.")
+                    .foregroundStyle(LoonaStyle.muted)
+                HStack {
+                    Image(systemName: "speaker.wave.1")
+                    Slider(value: $themeVolume, in: 0...1) { Text("Volume tema") }
+                    Image(systemName: "speaker.wave.3")
+                    Text("\(Int(themeVolume * 100))%").monospacedDigit()
+                }.disabled(!themeEnabled)
+            }
+            .padding(24).tabItem { Label("Riproduzione", systemImage: "speaker.wave.2") }
+
+            ScrollView {
+                DataSourcesPreferences().frame(maxWidth: .infinity, alignment: .leading).padding(24)
+            }.tabItem { Label("Dati", systemImage: "externaldrive") }
         }
         .padding(12).frame(width: 560, height: 490)
         .background(LoonaStyle.panel).preferredColorScheme(.dark)
     }
 }
 
+@MainActor
 func openLoonaPreferences() {
-    if !NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) {
-        _ = NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
+    PreferencesWindow.shared.show()
+}
+
+@MainActor
+private final class PreferencesWindow {
+    static let shared = PreferencesWindow()
+    private var window: NSWindow?
+
+    func show() {
+        if window == nil {
+            let created = NSWindow(contentViewController: NSHostingController(rootView: LoonaPreferences()))
+            created.title = "Preferenze Loona"
+            created.styleMask = [.titled, .closable, .miniaturizable]
+            created.isReleasedWhenClosed = false
+            created.center()
+            window = created
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
     }
 }
 
@@ -367,7 +405,8 @@ struct EpisodeRow: View {
                 Text(item.index.map { "\($0). \(item.title)" } ?? item.title)
                     .font(.system(size: 16, weight: .semibold)).foregroundStyle(LoonaStyle.text)
                 if let overview = item.overview, !overview.isEmpty {
-                    Text(overview).font(.system(size: 13)).foregroundStyle(LoonaStyle.muted).lineLimit(2)
+                    Text(overview).font(.system(size: 13)).foregroundStyle(LoonaStyle.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else if !item.subtitle.isEmpty {
                     Text(item.subtitle).font(.system(size: 13)).foregroundStyle(LoonaStyle.muted)
                 }
@@ -376,5 +415,6 @@ struct EpisodeRow: View {
             if item.watched { Image(systemName: "checkmark.circle.fill").foregroundStyle(LoonaStyle.mint) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
     }
 }

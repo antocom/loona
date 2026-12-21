@@ -23,6 +23,7 @@ struct MediaItem: Identifiable, Codable, Hashable {
     var imdbID: String?
     var communityRating: Double?
     var criticRating: Double?
+    var tmdbID: String?
     var isRemote: Bool { filePath == nil }
     var isContainer: Bool { isRemote && (kind == "Series" || kind == "Season") }
     var subtitle: String {
@@ -68,7 +69,8 @@ struct RemoteItem: Decodable {
                   index: IndexNumber, parentIndex: ParentIndexNumber, sortName: SortName,
                   hasBackdrop: BackdropImageTags.map { !$0.isEmpty },
                   imdbID: ProviderIds?.first { $0.key.caseInsensitiveCompare("Imdb") == .orderedSame }?.value,
-                  communityRating: CommunityRating, criticRating: CriticRating)
+                  communityRating: CommunityRating, criticRating: CriticRating,
+                  tmdbID: ProviderIds?.first { $0.key.caseInsensitiveCompare("Tmdb") == .orderedSame }?.value)
     }
 }
 
@@ -90,8 +92,9 @@ struct PlaybackInfo: Decodable {
         let SupportsDirectPlay: Bool?
         let Container: String?
     }
-    let MediaSources: [Source]
+    let MediaSources: [Source]?
     let PlaySessionId: String?
+    let ErrorCode: String?
 }
 
 enum ClientError: LocalizedError {

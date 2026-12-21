@@ -147,6 +147,24 @@ final class EmbyService {
         try await send(endpoint("Items/\(item.id)/Images/Backdrop/0", [URLQueryItem(name: "maxWidth", value: "1600")]))
     }
 
+    func seriesThemeAsset(_ seriesID: String) async throws -> AVURLAsset? {
+        struct ThemeSongs: Decodable {
+            struct Song: Decodable { let Id: String }
+            let Items: [Song]
+        }
+        let data = try await send(endpoint("Items/\(seriesID)/ThemeSongs", [
+            URLQueryItem(name: "UserId", value: userID),
+            URLQueryItem(name: "Limit", value: "1")
+        ]))
+        let songs = try JSONDecoder().decode(ThemeSongs.self, from: data)
+        guard let song = songs.Items.first else { return nil }
+        let url = try endpoint("Audio/\(song.Id)/stream", [
+            URLQueryItem(name: "Static", value: "true"),
+            URLQueryItem(name: "MediaSourceId", value: song.Id)
+        ])
+        return AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": ["X-Emby-Token": token]])
+    }
+
     struct Stream {
         let asset: AVAsset
         let sourceID: String
@@ -154,22 +172,66 @@ final class EmbyService {
         let method: String
     }
 
-    func stream(_ item: MediaItem) async throws -> Stream {
+    private func playbackURL(_ value: String) throws -> URL {
+        guard let base else { throw ClientError.message("Server non collegato.") }
+        let directory = base.absoluteString.hasSuffix("/") ? base : base.appendingPathComponent("")
+        guard let url = URL(string: value, relativeTo: directory)?.absoluteURL,
+              url.scheme == base.scheme, url.host == base.host, url.port == base.port else {
+            throw ClientError.message("Indirizzo di riproduzione non valido.")
+        }
+        return url
+    }
+
+    func stream(_ item: MediaItem, forceTranscode: Bool = false) async throws -> Stream {
+        let profile: [String: Any] = [
+            "Name": "Loona macOS",
+            "MaxStreamingBitrate": 40_000_000,
+            "MaxStaticBitrate": 120_000_000,
+            "DirectPlayProfiles": [
+                ["Type": "Video", "Container": "mp4,m4v,mov",
+                 "VideoCodec": "h264,hevc", "AudioCodec": "aac,ac3,eac3,mp3,alac"]
+            ],
+            "TranscodingProfiles": [
+                ["Type": "Video", "Container": "ts", "Protocol": "hls", "Context": "Streaming",
+                 "VideoCodec": "h264", "AudioCodec": "aac", "MaxAudioChannels": "2",
+                 "MinSegments": 1, "BreakOnNonKeyFrames": true]
+            ],
+            "SubtitleProfiles": [
+                ["Format": "vtt", "Method": "External"],
+                ["Format": "vtt", "Method": "Hls"]
+            ]
+        ]
         let data = try await send(endpoint("Items/\(item.id)/PlaybackInfo", [URLQueryItem(name: "UserId", value: userID)]),
-                                  body: ["UserId": userID, "IsPlayback": true, "EnableDirectPlay": true,
-                                         "EnableDirectStream": true, "EnableTranscoding": true])
+                                  body: ["UserId": userID, "IsPlayback": true, "EnableDirectPlay": !forceTranscode,
+                                         "EnableDirectStream": !forceTranscode, "EnableTranscoding": true,
+                                         "DeviceProfile": profile])
         let info = try JSONDecoder().decode(PlaybackInfo.self, from: data)
-        guard let source = info.MediaSources.first else { throw ClientError.message("Nessuna sorgente riproducibile.") }
+        guard let source = info.MediaSources?.first else {
+            throw ClientError.message("Emby non ha restituito una sorgente riproducibile" +
+                (info.ErrorCode.map { " (\($0))" } ?? "") + ".")
+        }
         let url: URL
         let method: String
-        if let relative = source.TranscodingUrl, !relative.isEmpty, let base {
-            guard let resolved = URL(string: relative, relativeTo: base)?.absoluteURL,
-                  resolved.host == base.host, resolved.scheme == base.scheme, resolved.port == base.port else {
-                throw ClientError.message("Indirizzo di riproduzione non valido.")
+        if forceTranscode {
+            guard let relative = source.TranscodingUrl, !relative.isEmpty else {
+                throw ClientError.message("Emby non ha fornito uno stream convertito compatibile.")
             }
-            url = resolved
+            url = try playbackURL(relative)
             method = "Transcode"
-        } else if source.SupportsDirectStream == true || source.SupportsDirectPlay == true {
+        } else if source.SupportsDirectPlay == true {
+            url = try endpoint("Videos/\(item.id)/stream", [
+                URLQueryItem(name: "Static", value: "true"),
+                URLQueryItem(name: "MediaSourceId", value: source.Id),
+                URLQueryItem(name: "PlaySessionId", value: info.PlaySessionId ?? UUID().uuidString)
+            ])
+            method = "DirectPlay"
+        } else if source.SupportsDirectStream == true, let direct = source.DirectStreamUrl, !direct.isEmpty {
+            url = try playbackURL(direct)
+            method = "DirectStream"
+        } else if let relative = source.TranscodingUrl, !relative.isEmpty {
+            url = try playbackURL(relative)
+            method = "Transcode"
+        } else if source.SupportsDirectStream == true {
             url = try endpoint("Videos/\(item.id)/stream", [
                 URLQueryItem(name: "Static", value: "true"),
                 URLQueryItem(name: "MediaSourceId", value: source.Id),

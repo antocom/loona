@@ -5,12 +5,18 @@ enum DetailRoute: Hashable {
     case media(MediaItem)
     case embyPerson(EmbyPerson)
     case imdbPerson(IMDbPerson)
+    case tmdbPerson(TMDBPerson)
+    case tmdbTitle(TMDBTitle)
+    case imdbTitle(IMDbTitle)
 
     var title: String {
         switch self {
         case .media(let item): return item.title
         case .embyPerson(let person): return person.Name
         case .imdbPerson(let person): return person.name
+        case .tmdbPerson(let person): return person.name
+        case .tmdbTitle(let title): return title.displayName
+        case .imdbTitle(let title): return title.title
         }
     }
 }
@@ -18,17 +24,20 @@ enum DetailRoute: Hashable {
 enum CreditSource: Hashable, Identifiable {
     case emby(EmbyPerson)
     case imdb(IMDbPerson)
+    case tmdb(TMDBPerson)
 
     var id: String {
         switch self {
         case .emby(let person): return "emby:" + person.id
         case .imdb(let person): return "imdb:" + person.id
+        case .tmdb(let person): return "tmdb:" + String(person.id)
         }
     }
     var name: String {
         switch self {
         case .emby(let person): return person.Name
         case .imdb(let person): return person.name
+        case .tmdb(let person): return person.name
         }
     }
     var role: String {
@@ -40,12 +49,14 @@ enum CreditSource: Hashable, Identifiable {
             case "actor", "actress": return "Cast"
             default: return person.role
             }
+        case .tmdb(let person): return person.role
         }
     }
     var route: DetailRoute {
         switch self {
         case .emby(let person): return .embyPerson(person)
         case .imdb(let person): return .imdbPerson(person)
+        case .tmdb(let person): return .tmdbPerson(person)
         }
     }
 }
@@ -53,11 +64,13 @@ enum CreditSource: Hashable, Identifiable {
 enum SuggestedTitle: Identifiable {
     case library(MediaItem)
     case imdb(IMDbTitle)
+    case tmdb(TMDBTitle)
 
     var id: String {
         switch self {
         case .library(let item): return "library:" + item.id
         case .imdb(let title): return "imdb:" + title.id
+        case .tmdb(let title): return "tmdb:" + String(title.id)
         }
     }
 }
@@ -72,9 +85,38 @@ final class DetailMetadata: ObservableObject {
     @Published var similar: [SuggestedTitle] = []
     @Published var directed: [SuggestedTitle] = []
     @Published var loading = false
+    @Published var sourceNotice: String?
     private var generation = UUID()
 
-    func load(_ item: MediaItem, store: AppStore) async {
+    func load(_ item: MediaItem, store: AppStore, tmdbKey: String) async {
+        sourceNotice = nil
+        await loadBase(item, store: store)
+        guard !Task.isCancelled, item.kind == "Movie" || item.kind == "Series" else { return }
+        guard !tmdbKey.isEmpty else {
+            if !similar.contains(where: { if case .imdb = $0 { return true }; return false }) {
+                sourceNotice = "Per includere titoli esterni, configura TMDB o importa il catalogo IMDb nelle preferenze."
+            }
+            return
+        }
+        do {
+            guard let title = try await TMDBCatalog.resolve(item, key: tmdbKey) else {
+                if !Task.isCancelled { sourceNotice = "Titolo non identificato su TMDB." }
+                return
+            }
+            let enriched = try await TMDBCatalog.enrichment(title, key: tmdbKey)
+            guard !Task.isCancelled else { return }
+            cast = enriched.cast.map { .tmdb($0) }
+            if item.kind == "Movie" {
+                similar = enriched.similar.map { .tmdb($0) }
+                directed = enriched.directed.map { .tmdb($0) }
+            }
+            sourceNotice = "Dati del catalogo esterno forniti da TMDB."
+        } catch {
+            if !Task.isCancelled { sourceNotice = "TMDB non disponibile. Verifica la chiave e la connessione nelle preferenze." }
+        }
+    }
+
+    private func loadBase(_ item: MediaItem, store: AppStore) async {
         let current = UUID()
         generation = current
         community = item.communityRating
@@ -135,8 +177,14 @@ struct MediaDetailPage: View {
     let openSeason: () -> Void
     let remove: () -> Void
     @StateObject private var metadata = DetailMetadata()
+    @AppStorage("tmdbAPIKey") private var tmdbKey = ""
+    @State private var updatingWatched = false
 
     private var isEpisode: Bool { item.kind == "Episode" }
+    private var canOpenSeason: Bool {
+        guard let id = item.seriesID else { return false }
+        return store.remote.contains { $0.kind == "Series" && $0.id == id }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
@@ -152,6 +200,15 @@ struct MediaDetailPage: View {
                 suggestionShelf("Film simili", titles: metadata.similar)
                 suggestionShelf("Dallo stesso regista", titles: metadata.directed)
             }
+            if let notice = metadata.sourceNotice {
+                HStack {
+                    Text(notice).font(.caption).foregroundStyle(LoonaStyle.muted)
+                    if !tmdbKey.isEmpty || !IMDbLibrary.shared.available {
+                        Button("Preferenze") { openLoonaPreferences() }.buttonStyle(.plain)
+                            .font(.caption).foregroundStyle(LoonaStyle.accent)
+                    }
+                }
+            }
             if !metadata.links.isEmpty {
                 VStack(alignment: .leading, spacing: 9) {
                     Text("Link esterni").font(.headline).foregroundStyle(LoonaStyle.text)
@@ -165,7 +222,9 @@ struct MediaDetailPage: View {
                 }
             }
         }
-        .task(id: item.id) { await metadata.load(item, store: store) }
+        .task(id: item.id + "|" + tmdbKey) {
+            await metadata.load(item, store: store, tmdbKey: tmdbKey.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
     }
 
     private var movieLayout: some View {
@@ -182,10 +241,6 @@ struct MediaDetailPage: View {
                     Text(item.title).font(.system(size: 44, weight: .bold)).foregroundStyle(.white).lineLimit(2)
                     Text(detailSubtitle).font(.system(size: 16, weight: .medium)).foregroundStyle(LoonaStyle.text.opacity(0.85))
                     ratingBadges
-                    if let overview = item.overview, !overview.isEmpty {
-                        Text(overview).font(.system(size: 15)).foregroundStyle(LoonaStyle.text.opacity(0.88))
-                            .lineLimit(3).frame(maxWidth: 470, alignment: .leading)
-                    }
                     actions
                 }.padding(26)
             }
@@ -193,8 +248,9 @@ struct MediaDetailPage: View {
             .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.08)))
             if let overview = item.overview, !overview.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Informazioni").font(.system(size: 23, weight: .bold)).foregroundStyle(LoonaStyle.text)
+                    Text("Trama").font(.system(size: 23, weight: .bold)).foregroundStyle(LoonaStyle.text)
                     Text(overview).font(.system(size: 15)).foregroundStyle(LoonaStyle.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled).frame(maxWidth: 820, alignment: .leading)
                 }
             }
@@ -249,12 +305,16 @@ struct MediaDetailPage: View {
             DetailEyebrow(text: episodeLabel)
             Text(item.title).font(.system(size: 34, weight: .bold)).foregroundStyle(LoonaStyle.text)
             if let series = item.seriesName {
-                Button(action: openSeason) {
-                    Label(series, systemImage: "tv")
-                }.buttonStyle(.plain).foregroundStyle(LoonaStyle.accent)
+                if canOpenSeason {
+                    Button(action: openSeason) { Label(series, systemImage: "tv") }
+                        .buttonStyle(.plain).foregroundStyle(LoonaStyle.accent)
+                } else {
+                    Label(series, systemImage: "tv").foregroundStyle(LoonaStyle.muted)
+                }
             }
             if let overview = item.overview, !overview.isEmpty {
-                Text(overview).font(.system(size: 15)).foregroundStyle(LoonaStyle.muted).textSelection(.enabled)
+                Text(overview).font(.system(size: 15)).foregroundStyle(LoonaStyle.muted)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
             ratingBadges
             actions
@@ -279,17 +339,27 @@ struct MediaDetailPage: View {
             Button(action: play) {
                 Label((item.position ?? 0) > 0 && !item.watched ? "Riprendi" : "Riproduci", systemImage: "play.fill")
             }.buttonStyle(LoonaActionStyle(primary: true))
-            Button { Task { await store.toggleWatched(item) } } label: {
-                Label(item.watched ? "Visto" : "Segna visto", systemImage: item.watched ? "checkmark.circle.fill" : "checkmark.circle")
-            }.buttonStyle(LoonaActionStyle())
-            Menu {
-                if item.isRemote && item.canDownload {
-                    Button("Scarica sul Mac") { Task { await store.download(item) } }.disabled(store.busy)
+            Button {
+                updatingWatched = true
+                Task {
+                    defer { updatingWatched = false }
+                    await store.toggleWatched(item)
                 }
-                if !item.isRemote { Button("Rimuovi dalla libreria", role: .destructive, action: remove) }
             } label: {
-                Image(systemName: "ellipsis").padding(8)
-            }.menuStyle(.borderlessButton).fixedSize()
+                Label(updatingWatched ? "Aggiornamento…" : (item.watched ? "Segna non visto" : "Segna visto"),
+                      systemImage: item.watched ? "checkmark.circle.fill" : "checkmark.circle")
+            }.buttonStyle(LoonaActionStyle())
+                .disabled(updatingWatched)
+            if (item.isRemote && item.canDownload) || !item.isRemote {
+                Menu {
+                    if item.isRemote && item.canDownload {
+                        Button("Scarica sul Mac") { Task { await store.download(item) } }.disabled(store.busy)
+                    }
+                    if !item.isRemote { Button("Rimuovi dalla libreria", role: .destructive, action: remove) }
+                } label: {
+                    Image(systemName: "ellipsis").padding(8)
+                }.menuStyle(.borderlessButton).fixedSize()
+            }
         }
     }
 
@@ -316,9 +386,11 @@ struct MediaDetailPage: View {
                     if index > 0 { episodeLink(siblings[index - 1], label: "Precedente") }
                     if index + 1 < siblings.count { episodeLink(siblings[index + 1], label: "Successivo") }
                 }
-                Button(action: openSeason) {
-                    Label("Tutti gli episodi della stagione", systemImage: "list.bullet")
-                }.buttonStyle(.plain).foregroundStyle(LoonaStyle.accent)
+                if canOpenSeason {
+                    Button(action: openSeason) {
+                        Label(item.seasonID == nil ? "Apri serie" : "Tutti gli episodi della stagione", systemImage: "list.bullet")
+                    }.buttonStyle(.plain).foregroundStyle(LoonaStyle.accent)
+                }
             }
         }
     }
@@ -386,10 +458,12 @@ struct MediaDetailPage: View {
                                         LandscapeTitleCard(item: local).frame(width: 205)
                                     }.buttonStyle(.plain)
                                 } else {
-                                    Link(destination: title.link) {
+                                    Button { navigate(.imdbTitle(title)) } label: {
                                         ExternalTitleCard(title: title).frame(width: 205)
-                                    }
+                                    }.buttonStyle(.plain)
                                 }
+                            case .tmdb(let title):
+                                CatalogTitleButton(title: title, navigate: navigate, landscape: true).frame(width: 205)
                             }
                         }
                     }
@@ -493,6 +567,13 @@ struct CreditPortrait: View {
                 image = loaded
             }
         }
+        .overlay {
+            if case .tmdb(let person) = source, let url = person.imageURL {
+                GeometryReader { geo in
+                    TMDBArtwork(url: url).frame(width: geo.size.width, height: geo.size.height)
+                }
+            }
+        }
     }
 }
 
@@ -502,6 +583,9 @@ struct PersonDetailPage: View {
     let navigate: (DetailRoute) -> Void
     @State private var libraryTitles: [MediaItem] = []
     @State private var imdbTitles: [IMDbTitle] = []
+    @State private var tmdbTitles: [TMDBTitle] = []
+    @State private var biography: String?
+    @AppStorage("tmdbAPIKey") private var tmdbKey = ""
     @State private var filter = "Tutti"
     @State private var loading = false
     @State private var failed = false
@@ -511,13 +595,14 @@ struct PersonDetailPage: View {
     private func matches(_ type: String) -> Bool {
         switch filter {
         case "Film": return type == "Movie" || type == "movie" || type == "tvMovie"
-        case "Serie TV": return type == "Series" || type == "tvSeries" || type == "tvMiniSeries"
+        case "Serie TV": return type == "Series" || type == "tvSeries" || type == "tvMiniSeries" || type == "tv"
         default: return true
         }
     }
 
     private var visibleLibrary: [MediaItem] { libraryTitles.filter { matches($0.kind) } }
     private var visibleIMDb: [IMDbTitle] { imdbTitles.filter { matches($0.type) } }
+    private var visibleTMDB: [TMDBTitle] { tmdbTitles.filter { matches($0.kind) } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
@@ -533,6 +618,9 @@ struct PersonDetailPage: View {
                     if case .imdb(let person) = source {
                         Link("Profilo IMDb ↗", destination: person.link).font(.system(size: 14, weight: .medium))
                     }
+                    if case .tmdb(let person) = source {
+                        Link("Profilo TMDB ↗", destination: person.link).font(.system(size: 14, weight: .medium))
+                    }
                 }.padding(.bottom, 8)
                 Spacer(minLength: 0)
             }
@@ -541,6 +629,10 @@ struct PersonDetailPage: View {
             .background(LinearGradient(colors: [LoonaStyle.panel, LoonaStyle.background],
                                        startPoint: .topLeading, endPoint: .bottomTrailing),
                         in: RoundedRectangle(cornerRadius: 20))
+            if let biography, !biography.isEmpty {
+                Text(biography).font(.system(size: 15)).foregroundStyle(LoonaStyle.muted)
+                    .textSelection(.enabled).frame(maxWidth: 850, alignment: .leading)
+            }
 
             HStack {
                 Text("Filmografia").font(.system(size: 25, weight: .bold)).foregroundStyle(LoonaStyle.text)
@@ -551,8 +643,8 @@ struct PersonDetailPage: View {
             }
             if loading {
                 ProgressView().frame(maxWidth: .infinity).padding(30)
-            } else if visibleLibrary.isEmpty && visibleIMDb.isEmpty {
-                Text(failed ? "Impossibile caricare la filmografia dal server." : "Nessun titolo disponibile per questa selezione.")
+            } else if visibleLibrary.isEmpty && visibleIMDb.isEmpty && visibleTMDB.isEmpty {
+                Text(failed ? "Impossibile caricare la filmografia dalla fonte dati." : "Nessun titolo disponibile per questa selezione.")
                     .foregroundStyle(LoonaStyle.muted).padding(.vertical, 16)
             } else {
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
@@ -563,8 +655,12 @@ struct PersonDetailPage: View {
                         if let item = (store.remote + store.local).first(where: { $0.imdbID == title.id }) {
                             Button { navigate(.media(item)) } label: { MediaCard(item: item) }.buttonStyle(.plain)
                         } else {
-                            Link(destination: title.link) { ExternalTitleCard(title: title) }
+                            Button { navigate(.imdbTitle(title)) } label: { ExternalTitleCard(title: title) }
+                                .buttonStyle(.plain)
                         }
+                    }
+                    ForEach(visibleTMDB, id: \.self) { title in
+                        CatalogTitleButton(title: title, navigate: navigate)
                     }
                 }
             }
@@ -572,12 +668,19 @@ struct PersonDetailPage: View {
         .task(id: source.id) {
             libraryTitles = []
             imdbTitles = []
+            tmdbTitles = []
+            biography = nil
             failed = false
             filter = "Tutti"
             loading = true
             defer { loading = false }
             switch source {
             case .emby(let person):
+                let key = tmdbKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !key.isEmpty, let match = try? await TMDBCatalog.findPerson(named: person.Name, key: key) {
+                    if await loadTMDBPerson(match, key: key) { return }
+                }
+                guard !Task.isCancelled else { return }
                 guard store.connected else { failed = true; return }
                 do {
                     let titles = try await store.emby.personFilmography(person)
@@ -587,7 +690,28 @@ struct PersonDetailPage: View {
                 }
             case .imdb(let person):
                 imdbTitles = IMDbLibrary.shared.filmography(person.id)
+            case .tmdb(let person):
+                let key = tmdbKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !(await loadTMDBPerson(person, key: key)), !Task.isCancelled { failed = true }
             }
+        }
+    }
+
+    private func loadTMDBPerson(_ person: TMDBPerson, key: String) async -> Bool {
+        do {
+            let credits = try await TMDBCatalog.credits(person, key: key)
+            guard !Task.isCancelled else { return false }
+            var seen = Set<String>()
+            tmdbTitles = ((credits.cast ?? []) + (credits.crew ?? []))
+                .filter { $0.media_type == "movie" || $0.media_type == "tv" }
+                .filter { seen.insert($0.kind + ":" + String($0.id)).inserted }
+                .sorted { ($0.year, $0.displayName) > ($1.year, $1.displayName) }
+            if let profile = try? await TMDBCatalog.person(person, key: key), !Task.isCancelled {
+                biography = profile.biography
+            }
+            return true
+        } catch {
+            return false
         }
     }
 }

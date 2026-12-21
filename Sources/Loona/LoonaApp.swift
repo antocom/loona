@@ -55,6 +55,9 @@ enum LibrarySection: String, CaseIterable, Identifiable {
 
 struct LibraryView: View {
     @EnvironmentObject var store: AppStore
+    @StateObject private var themePlayer = SeriesThemePlayer()
+    @AppStorage("seriesThemeEnabled") private var themeEnabled = true
+    @AppStorage("seriesThemeVolume") private var themeVolume = 0.25
     @AppStorage("navigationLayout") private var layoutRaw = NavigationLayout.top.rawValue
     @AppStorage("hasChosenNavigationLayout") private var hasChosen = false
     @State private var welcomeLayout: NavigationLayout = .top
@@ -66,6 +69,8 @@ struct LibraryView: View {
     @FocusState private var searchFocused: Bool
     @State private var connecting = false
     @State private var showingPlayer = false
+    @State private var startingPlayback = false
+    @State private var playbackTask: Task<Void, Never>?
     @State private var detailRoutes: [DetailRoute] = []
     private var layout: NavigationLayout { NavigationLayout(rawValue: layoutRaw) ?? .top }
     private var all: [MediaItem] { store.local + store.remote }
@@ -100,6 +105,17 @@ struct LibraryView: View {
             ?? collection(.series).first ?? store.local.first
     }
 
+    private var themeSeriesID: String? {
+        guard themeEnabled, store.connected, !showingPlayer, !startingPlayback,
+              store.player == nil, !showingWelcome, query.isEmpty else { return nil }
+        if let route = detailRoutes.last {
+            if case .media(let item) = route, item.kind == "Series", item.isRemote { return item.id }
+            return nil
+        }
+        guard let item = path.last, item.kind == "Series", item.isRemote else { return nil }
+        return item.id
+    }
+
     private func go(_ destination: LibrarySection) {
         section = destination
         path = []
@@ -111,6 +127,10 @@ struct LibraryView: View {
 
     private func open(_ item: MediaItem) {
         if item.isContainer {
+            if !detailRoutes.isEmpty {
+                push(.media(item))
+                return
+            }
             activeSeasonID = nil
             if !query.isEmpty {
                 go(.series)
@@ -140,15 +160,39 @@ struct LibraryView: View {
     }
 
     private func play(_ item: MediaItem) {
-        Task {
+        guard !showingPlayer else { return }
+        startingPlayback = true
+        themePlayer.stop()
+        showingPlayer = true
+        playbackTask = Task {
+            defer { startingPlayback = false }
             await store.play(item)
-            if store.player != nil { showingPlayer = true }
         }
+    }
+
+    private func closePlayer() {
+        playbackTask?.cancel()
+        playbackTask = nil
+        store.stop()
+        startingPlayback = false
+        showingPlayer = false
+    }
+
+    private func retryPlayer() {
+        guard showingPlayer, var item = store.playingItem else { return }
+        if store.playbackTime > 0 {
+            item.position = Int64(store.playbackTime * 10_000_000)
+            item.watched = false
+        }
+        playbackTask?.cancel()
+        playbackTask = Task { await store.play(item, forceTranscode: item.isRemote) }
     }
 
     var body: some View {
         Group {
-            if layout == .top {
+            if showingPlayer {
+                PlayerScreen(close: closePlayer, retry: retryPlayer).environmentObject(store)
+            } else if layout == .top {
                 VStack(spacing: 0) {
                     topNavigation
                     workspace
@@ -162,6 +206,29 @@ struct LibraryView: View {
         }
         .background(LoonaStyle.background)
         .ignoresSafeArea(.container, edges: .top)
+        .task(id: themeSeriesID) {
+            if let seriesID = themeSeriesID {
+                await themePlayer.start(seriesID: seriesID, service: store.emby, volume: themeVolume)
+            } else {
+                themePlayer.stop()
+            }
+        }
+        .onChange(of: themeVolume) { themePlayer.setVolume($0) }
+        .onDisappear { themePlayer.stop() }
+        .overlay(alignment: .bottom) {
+            if let notice = store.notice {
+                Label(notice, systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(LoonaStyle.text)
+                    .padding(.horizontal, 18).padding(.vertical, 12)
+                    .background(LoonaStyle.surface, in: Capsule())
+                    .padding(16).allowsHitTesting(false)
+            }
+        }
+        .task(id: store.notice) {
+            guard let notice = store.notice else { return }
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if !Task.isCancelled, store.notice == notice { store.notice = nil }
+        }
         .onAppear {
             if !hasChosen {
                 welcomeLayout = layout
@@ -183,9 +250,6 @@ struct LibraryView: View {
             }.interactiveDismissDisabled(!hasChosen)
         }
         .sheet(isPresented: $connecting) { ConnectionView().environmentObject(store) }
-        .sheet(isPresented: $showingPlayer, onDismiss: { store.stop() }) {
-            PlayerScreen().environmentObject(store)
-        }
         .alert("Loona", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
             Button("OK") { store.error = nil }
         } message: { Text(store.error ?? "") }
@@ -360,6 +424,12 @@ struct LibraryView: View {
                             PersonDetailPage(source: .emby(person), navigate: push)
                         case .imdbPerson(let person):
                             PersonDetailPage(source: .imdb(person), navigate: push)
+                        case .tmdbPerson(let person):
+                            PersonDetailPage(source: .tmdb(person), navigate: push)
+                        case .tmdbTitle(let title):
+                            TMDBTitlePage(title: title, navigate: push)
+                        case .imdbTitle(let title):
+                            IMDbTitlePage(title: title, navigate: push)
                         }
                     } else if !query.isEmpty {
                         collectionGrid(title: "Risultati di ricerca", items: visibleItems)
@@ -394,7 +464,7 @@ struct LibraryView: View {
                 if !detailRoutes.isEmpty { detailRoutes.removeLast() }
             } label: { Label("Indietro", systemImage: "chevron.left") }
                 .buttonStyle(.plain)
-            Button(section.rawValue) { detailRoutes = [] }.buttonStyle(.plain)
+            Button(section.rawValue) { go(section) }.buttonStyle(.plain)
             ForEach(Array(detailRoutes.enumerated()), id: \.offset) { index, route in
                 Image(systemName: "chevron.right").font(.system(size: 10))
                 if index == detailRoutes.count - 1 {
@@ -411,7 +481,11 @@ struct LibraryView: View {
             Button { path = [] } label: { Text(section.rawValue) }.buttonStyle(.plain)
             ForEach(Array(path.enumerated()), id: \.element.id) { index, item in
                 Image(systemName: "chevron.right").font(.system(size: 10))
-                Button(item.title) { path = Array(path.prefix(index + 1)) }.buttonStyle(.plain)
+                if index == path.count - 1 {
+                    Text(item.title).foregroundStyle(LoonaStyle.muted)
+                } else {
+                    Button(item.title) { path = Array(path.prefix(index + 1)) }.buttonStyle(.plain)
+                }
             }
         }.font(.system(size: 13, weight: .medium)).foregroundStyle(LoonaStyle.accent)
     }
@@ -420,14 +494,10 @@ struct LibraryView: View {
         VStack(alignment: .leading, spacing: 28) {
             if let item = featured {
                 if layout == .compact {
-                    GeometryReader { geo in
-                        HStack(spacing: 16) {
-                            banner(item)
-                            if geo.size.width > 720 {
-                                resumePanel.frame(width: 260)
-                            }
-                        }
-                    }.frame(height: 300)
+                    HStack(alignment: .top, spacing: 16) {
+                        banner(item)
+                        resumePanel.frame(width: 260)
+                    }
                 } else { banner(item) }
                 if layout != .compact {
                     shelf(.continueWatching)
@@ -503,7 +573,7 @@ struct LibraryView: View {
         let next = allEpisodes.first { ($0.position ?? 0) > 0 && !$0.watched }
             ?? allEpisodes.first { !$0.watched } ?? allEpisodes.first
         return VStack(alignment: .leading, spacing: 18) {
-            FeatureBanner(item: series, open: {}, play: { if let next { play(next) } },
+            FeatureBanner(item: series, play: { if let next { play(next) } },
                           seriesEpisodes: true, canPlay: next != nil)
             Text("Episodi").font(.system(size: 26, weight: .bold)).foregroundStyle(LoonaStyle.text)
             if !seasons.isEmpty {
@@ -615,31 +685,5 @@ struct ConnectionView: View {
                 }
             }
         }.padding(24).frame(width: 420)
-    }
-}
-
-struct NativePlayer: NSViewRepresentable {
-    let player: AVPlayer
-    func makeNSView(context: Context) -> AVPlayerView {
-        let view = AVPlayerView()
-        view.controlsStyle = .floating
-        view.player = player
-        return view
-    }
-    func updateNSView(_ view: AVPlayerView, context: Context) { view.player = player }
-}
-
-struct PlayerScreen: View {
-    @EnvironmentObject var store: AppStore
-    @Environment(\.dismiss) private var dismiss
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text(store.playingItem?.title ?? "Riproduzione").font(.headline)
-                Spacer()
-                Button("Chiudi") { dismiss() }
-            }.padding(12)
-            if let player = store.player { NativePlayer(player: player) }
-        }.frame(minWidth: 800, minHeight: 480)
     }
 }

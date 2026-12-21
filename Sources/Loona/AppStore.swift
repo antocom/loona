@@ -2,6 +2,15 @@ import SwiftUI
 import AVKit
 import UniformTypeIdentifiers
 
+enum PlaybackPhase: Equatable {
+    case loading, playing, paused, ended, failed
+}
+
+struct PlayerTrack: Identifiable {
+    let id: Int
+    let name: String
+}
+
 @MainActor
 final class AppStore: ObservableObject {
     @Published var local: [MediaItem] = []
@@ -9,12 +18,32 @@ final class AppStore: ObservableObject {
     @Published var connected = false
     @Published var busy = false
     @Published var error: String?
+    @Published var notice: String?
     @Published var selected: MediaItem?
     @Published var player: AVPlayer?
     @Published var playingItem: MediaItem?
+    @Published private(set) var playbackPhase: PlaybackPhase = .loading
+    @Published private(set) var playbackError: String?
+    @Published private(set) var playbackTime = 0.0
+    @Published private(set) var playbackDuration = 0.0
+    @Published private(set) var playbackAttempt = UUID()
+    @Published private(set) var volume = UserDefaults.standard.object(forKey: "playerVolume") as? Double ?? 0.8
+    @Published private(set) var muted = false
+    @Published private(set) var audioTracks: [PlayerTrack] = []
+    @Published private(set) var subtitleTracks: [PlayerTrack] = []
+    @Published private(set) var audioSelection: Int?
+    @Published private(set) var subtitleSelection: Int?
+    @Published private(set) var canDisableSubtitles = false
     let emby = EmbyService()
     private var stream: EmbyService.Stream?
     private var observer: Any?
+    private var endObserver: NSObjectProtocol?
+    private var failureObserver: NSObjectProtocol?
+    private var recovering = false
+    private var audioGroup: AVMediaSelectionGroup?
+    private var subtitleGroup: AVMediaSelectionGroup?
+    private var itemObservation: NSKeyValueObservation?
+    private var rateObservation: NSKeyValueObservation?
     private var lastReport: Double = -10
     private var generation = UUID()
     private let storage: URL
@@ -123,6 +152,7 @@ final class AppStore: ObservableObject {
             local.append(MediaItem(id: UUID().uuidString, title: item.title, kind: item.kind,
                                    filePath: file.path, year: item.year, overview: item.overview))
             save()
+            notice = "Download completato: \(item.title)"
             selected = nil
         } catch { self.error = error.localizedDescription }
     }
@@ -143,12 +173,15 @@ final class AppStore: ObservableObject {
         } catch { self.error = error.localizedDescription }
     }
 
-    func play(_ item: MediaItem) async {
+    func play(_ item: MediaItem, forceTranscode: Bool = false) async {
+        guard !Task.isCancelled else { return }
         stop()
         let current = UUID()
         generation = current
-        busy = true
-        defer { busy = false }
+        playbackAttempt = current
+        playingItem = item
+        playbackPhase = .loading
+        playbackError = nil
         do {
             let asset: AVAsset
             var remoteStream: EmbyService.Stream?
@@ -158,44 +191,223 @@ final class AppStore: ObservableObject {
                 }
                 asset = AVURLAsset(url: URL(fileURLWithPath: path))
             } else {
-                let result = try await emby.stream(item)
+                let result = try await emby.stream(item, forceTranscode: forceTranscode)
                 remoteStream = result
                 asset = result.asset
             }
-            guard generation == current else { return }
+            guard generation == current, !Task.isCancelled else { return }
             stream = remoteStream
-            playingItem = item
-            let newPlayer = AVPlayer(playerItem: AVPlayerItem(asset: asset))
-            player = newPlayer
+            let playerItem = AVPlayerItem(asset: asset)
+            let next = AVPlayer(playerItem: playerItem)
+            next.volume = Float(volume)
+            next.isMuted = muted
+            player = next
+            Task { await loadTracks(asset: asset, item: playerItem, generation: current) }
             lastReport = -10
+            playbackDuration = Double(item.ticks ?? 0) / 10_000_000
+
+            itemObservation = playerItem.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
+                let failed = observed.status == .failed
+                let message = observed.error?.localizedDescription
+                Task { @MainActor in
+                    guard let self, self.generation == current, failed else { return }
+                    self.handleFailure(message ?? "Il Mac non riesce a riprodurre questo formato.", generation: current)
+                }
+            }
+            rateObservation = next.observe(\.timeControlStatus, options: [.new]) { [weak self] observed, _ in
+                let status = observed.timeControlStatus
+                Task { @MainActor in
+                    guard let self, self.generation == current,
+                          self.playbackPhase != .failed, self.playbackPhase != .ended else { return }
+                    switch status {
+                    case .playing: self.playbackPhase = .playing
+                    case .waitingToPlayAtSpecifiedRate: self.playbackPhase = .loading
+                    case .paused: self.playbackPhase = .paused
+                    @unknown default: break
+                    }
+                }
+            }
+            endObserver = NotificationCenter.default.addObserver(
+                forName: AVPlayerItem.didPlayToEndTimeNotification, object: playerItem, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.generation == current else { return }
+                    self.playbackPhase = .ended
+                    self.reportProgress()
+                }
+            }
+            failureObserver = NotificationCenter.default.addObserver(
+                forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: playerItem, queue: .main
+            ) { [weak self] notification in
+                let message = (notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription
+                Task { @MainActor in
+                    self?.handleFailure(message ?? "Lo stream si è interrotto.", generation: current)
+                }
+            }
+            observer = next.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
+                Task { @MainActor in
+                    guard let self, self.generation == current else { return }
+                    self.tick(time.seconds)
+                }
+            }
+            if let remoteStream {
+                Task { await emby.report("Start", item: item, stream: remoteStream, seconds: 0, paused: false) }
+            }
             if let ticks = item.position, ticks > 0, !item.watched {
-                await newPlayer.seek(to: CMTime(seconds: Double(ticks) / 10_000_000, preferredTimescale: 600))
+                let position = Double(ticks) / 10_000_000
+                next.seek(to: CMTime(seconds: position, preferredTimescale: 600)) { [weak self, weak next] _ in
+                    Task { @MainActor in
+                        guard let self, let next, self.generation == current else { return }
+                        next.play()
+                    }
+                }
+            } else {
+                next.play()
             }
-            if let s = remoteStream { await emby.report("Start", item: item, stream: s, seconds: newPlayer.currentTime().seconds.isFinite ? newPlayer.currentTime().seconds : 0, paused: false) }
-            guard generation == current else { return }
-            observer = newPlayer.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1, preferredTimescale: 600), queue: .main) { [weak self] time in
-                Task { @MainActor in self?.tick(time.seconds) }
+        } catch {
+            guard generation == current, !Task.isCancelled else { return }
+            playbackError = error.localizedDescription
+            playbackPhase = .failed
+        }
+    }
+
+    private func handleFailure(_ message: String, generation current: UUID) {
+        guard generation == current, !recovering else { return }
+        if var item = playingItem, item.isRemote, let stream, stream.method != "Transcode" {
+            if playbackTime > 0 {
+                item.position = Int64(playbackTime * 10_000_000)
+                item.watched = false
             }
-            newPlayer.play()
-        } catch { self.error = error.localizedDescription }
+            recovering = true
+            playbackPhase = .loading
+            Task {
+                guard generation == current else { return }
+                await play(item, forceTranscode: true)
+            }
+        } else {
+            playbackError = message
+            playbackPhase = .failed
+            player?.pause()
+        }
+    }
+
+    private func loadTracks(asset: AVAsset, item: AVPlayerItem, generation current: UUID) async {
+        let audio = try? await asset.loadMediaSelectionGroup(for: .audible)
+        let subtitles = try? await asset.loadMediaSelectionGroup(for: .legible)
+        guard generation == current else { return }
+        audioGroup = audio
+        subtitleGroup = subtitles
+        if let audio {
+            audioTracks = audio.options.enumerated().map { PlayerTrack(id: $0.offset, name: $0.element.displayName) }
+            audioSelection = audio.options.firstIndex { $0 == item.currentMediaSelection.selectedMediaOption(in: audio) }
+        }
+        if let subtitles {
+            subtitleTracks = subtitles.options.enumerated().map { PlayerTrack(id: $0.offset, name: $0.element.displayName) }
+            subtitleSelection = subtitles.options.firstIndex { $0 == item.currentMediaSelection.selectedMediaOption(in: subtitles) }
+            canDisableSubtitles = subtitles.allowsEmptySelection
+        }
+    }
+
+    func selectAudio(_ index: Int) {
+        guard let group = audioGroup, group.options.indices.contains(index) else { return }
+        player?.currentItem?.select(group.options[index], in: group)
+        audioSelection = index
+    }
+
+    func selectSubtitle(_ index: Int?) {
+        guard let group = subtitleGroup else { return }
+        if let index {
+            guard group.options.indices.contains(index) else { return }
+            player?.currentItem?.select(group.options[index], in: group)
+        } else {
+            guard group.allowsEmptySelection else { return }
+            player?.currentItem?.select(nil, in: group)
+        }
+        subtitleSelection = index
+    }
+
+    func playbackTimedOut() {
+        guard playbackPhase == .loading else { return }
+        if player == nil {
+            generation = UUID()
+            playbackError = "Il server non ha risposto in tempo. Controlla la connessione e riprova."
+            playbackPhase = .failed
+        } else {
+            handleFailure("Il video non risponde. Controlla il server e riprova.", generation: generation)
+        }
     }
 
     private func tick(_ seconds: Double) {
-        guard seconds.isFinite, let item = playingItem, let player else { return }
-        let paused = player.rate == 0
-        if let s = stream, seconds - lastReport >= 10 || seconds < lastReport {
+        guard seconds.isFinite, let player else { return }
+        playbackTime = max(0, seconds)
+        let duration = player.currentItem?.duration.seconds ?? 0
+        if duration.isFinite && duration > 0 { playbackDuration = duration }
+        if stream != nil && (seconds - lastReport >= 10 || seconds < lastReport) {
             lastReport = seconds
-            Task { await emby.report("TimeUpdate", item: item, stream: s, seconds: seconds, paused: paused) }
-        } else if !item.isRemote, let i = local.firstIndex(where: { $0.id == item.id }) {
+            reportProgress()
+        } else if stream == nil, let item = playingItem,
+                  let i = local.firstIndex(where: { $0.id == item.id }) {
             local[i].position = Int64(max(0, seconds) * 10_000_000)
-            let duration = player.currentItem?.duration.seconds ?? 0
-            if duration.isFinite && duration > 0 && seconds / duration > 0.95 { local[i].watched = true }
+            if playbackDuration > 0 && seconds / playbackDuration > 0.95 { local[i].watched = true }
             if Int(seconds) % 10 == 0 { save() }
         }
     }
 
+    private func reportProgress() {
+        guard let item = playingItem, let stream else { return }
+        let seconds = playbackTime
+        let paused = playbackPhase != .playing
+        Task { await emby.report("TimeUpdate", item: item, stream: stream, seconds: seconds, paused: paused) }
+    }
+
+    func togglePlayback() {
+        guard let player, playbackPhase != .failed else { return }
+        if playbackPhase == .playing || playbackPhase == .loading {
+            player.pause()
+            playbackPhase = .paused
+        } else {
+            if playbackPhase == .ended {
+                playbackPhase = .loading
+                player.seek(to: .zero)
+            } else {
+                playbackPhase = .loading
+            }
+            player.play()
+        }
+        reportProgress()
+    }
+
+    func seek(to seconds: Double) {
+        guard let player, playbackDuration > 0 else { return }
+        let target = min(playbackDuration, max(0, seconds))
+        playbackTime = target
+        if playbackPhase == .ended { playbackPhase = .paused }
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
+                    toleranceBefore: .zero, toleranceAfter: .zero)
+        reportProgress()
+    }
+
+    func setVolume(_ value: Double) {
+        volume = min(1, max(0, value))
+        UserDefaults.standard.set(volume, forKey: "playerVolume")
+        player?.volume = Float(volume)
+        if volume > 0 && muted { setMuted(false) }
+    }
+
+    func setMuted(_ value: Bool) {
+        muted = value
+        player?.isMuted = value
+    }
+
     func stop() {
         generation = UUID()
+        itemObservation = nil
+        rateObservation = nil
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = nil
+        if let failureObserver { NotificationCenter.default.removeObserver(failureObserver) }
+        failureObserver = nil
+        recovering = false
         if let p = player {
             if let observer { p.removeTimeObserver(observer) }
             let seconds = p.currentTime().seconds
@@ -204,8 +416,7 @@ final class AppStore: ObservableObject {
                     Task { await emby.report("Stop", item: item, stream: s, seconds: seconds, paused: true) }
                 } else if let i = local.firstIndex(where: { $0.id == item.id }) {
                     local[i].position = Int64(max(0, seconds) * 10_000_000)
-                    let duration = p.currentItem?.duration.seconds ?? 0
-                    if duration.isFinite && duration > 0 && seconds / duration > 0.95 { local[i].watched = true }
+                    if playbackDuration > 0 && seconds / playbackDuration > 0.95 { local[i].watched = true }
                     save()
                 }
             }
@@ -215,5 +426,16 @@ final class AppStore: ObservableObject {
         player = nil
         playingItem = nil
         stream = nil
+        playbackTime = 0
+        playbackDuration = 0
+        playbackError = nil
+        playbackPhase = .loading
+        audioGroup = nil
+        subtitleGroup = nil
+        audioTracks = []
+        subtitleTracks = []
+        audioSelection = nil
+        subtitleSelection = nil
+        canDisableSubtitles = false
     }
 }
