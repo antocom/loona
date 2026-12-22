@@ -8,6 +8,12 @@ struct LoonaRelease: Decodable, Equatable {
     var page: URL { URL(string: "https://github.com/antocom/loona/releases/tag/")!.appendingPathComponent(tag_name) }
 }
 
+enum LoonaVersionInfo {
+    static var current: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.6.4"
+    }
+}
+
 enum LoonaVersion {
     static func isNewer(_ candidate: String, than current: String) -> Bool {
         func parts(_ value: String) -> [Int]? {
@@ -29,7 +35,7 @@ final class ReleaseUpdates: ObservableObject {
     @Published private(set) var checking = false
     private var lastCheck: Date?
     private var dismissedTag: String?
-    private let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.6.3"
+    private let current = LoonaVersionInfo.current
 
     var shouldShow: Bool { available != nil && available?.tag_name != dismissedTag }
 

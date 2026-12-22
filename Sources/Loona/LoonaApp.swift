@@ -364,6 +364,8 @@ struct LibraryView: View {
             searchField
             serverButton(compact: true)
             preferencesButton
+            Text("v\(LoonaVersionInfo.current)")
+                .font(.system(size: 10)).foregroundStyle(LoonaStyle.muted)
         }
         .padding(.leading, 80).padding(.trailing, 22)
         .frame(height: 62)
@@ -395,6 +397,11 @@ struct LibraryView: View {
                 serverButton(compact: true).padding(.bottom, 14)
                 preferencesButton
             }
+            Text("v\(LoonaVersionInfo.current)")
+                .font(.system(size: 10)).foregroundStyle(LoonaStyle.muted)
+                .padding(.top, 10)
+                .padding(.horizontal, layout == .sidebar ? 22 : 0)
+                .help("Versione di Loona")
         }
         .padding(.top, 52).padding(.bottom, 18)
         .frame(width: layout == .sidebar ? 222 : 70)

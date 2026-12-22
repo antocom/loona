@@ -1,7 +1,8 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 
-const loonaVersion = '0.6.3';
+const loonaVersion = '0.6.4';
+const loonaApkAsset = 'Loona-Android-FireTV.apk';
 
 bool isNewerLoonaVersion(String candidate, String current) {
   List<int>? parts(String value) {
@@ -20,11 +21,26 @@ bool isNewerLoonaVersion(String candidate, String current) {
   return false;
 }
 
+Map<String, Uri> parseReleaseAssets(Object? raw) {
+  final assets = <String, Uri>{};
+  if (raw is! List) return assets;
+  for (final entry in raw) {
+    if (entry is! Map) continue;
+    final name = entry['name'], link = entry['browser_download_url'];
+    if (name is! String || link is! String) continue;
+    final uri = Uri.tryParse(link);
+    if (uri != null) assets[name] = uri;
+  }
+  return assets;
+}
+
 class LoonaRelease {
   final String tag, notes;
-  const LoonaRelease(this.tag, this.notes);
+  final Map<String, Uri> assets;
+  const LoonaRelease(this.tag, this.notes, [this.assets = const {}]);
   String get version => tag.startsWith('v') ? tag.substring(1) : tag;
   Uri get page => Uri.https('github.com', '/antocom/loona/releases/tag/$tag');
+  Uri? get androidApk => assets[loonaApkAsset];
 }
 
 class ReleaseUpdates {
@@ -47,6 +63,7 @@ class ReleaseUpdates {
     final release = LoonaRelease(
       data['tag_name'] as String,
       data['body'] as String? ?? '',
+      parseReleaseAssets(data['assets']),
     );
     lastCheck = DateTime.now();
     cached = isNewerLoonaVersion(release.version, loonaVersion) ? release : null;

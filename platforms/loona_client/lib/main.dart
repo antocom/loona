@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart';
@@ -71,6 +73,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   final updates = ReleaseUpdates();
   Timer? updateTimer;
   String? notifiedTag;
+  String? pendingApkPath;
   bool checkingUpdates = false;
   @override
   void initState() {
@@ -88,7 +91,24 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       checkUpdates();
+      retryPendingInstall();
       if (connected && items.isEmpty && !busy) refreshLibrary();
+    }
+  }
+
+  Future<void> retryPendingInstall() async {
+    final path = pendingApkPath;
+    if (path == null || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      final outcome = await const MethodChannel(
+        'com.antocom.loona/device',
+      ).invokeMethod<String>('installApk', {
+        'path': path,
+        'requestPermission': false,
+      });
+      if (outcome == 'started') pendingApkPath = null;
+    } catch (_) {
+      // The install dialog stays available from the update notice.
     }
   }
 
@@ -123,30 +143,41 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                 onPressed: () => Navigator.pop(dialogContext),
                 child: const Text('Più tardi'),
               ),
-              TextButton(
-                onPressed: () async {
-                  await Clipboard.setData(
-                    ClipboardData(text: release.page.toString()),
-                  );
-                  if (dialogContext.mounted) Navigator.pop(dialogContext);
-                },
-                child: const Text('Copia link'),
-              ),
-              FilledButton(
-                onPressed: () async {
-                  final opened = await launchUrl(
-                    release.page,
-                    mode: LaunchMode.externalApplication,
-                  );
-                  if (!opened && dialogContext.mounted) {
+              if (defaultTargetPlatform == TargetPlatform.android &&
+                  release.androidApk != null)
+                FilledButton(
+                  onPressed: () {
+                    Navigator.pop(dialogContext);
+                    installUpdate(release);
+                  },
+                  child: const Text('Aggiorna ora'),
+                )
+              else ...[
+                TextButton(
+                  onPressed: () async {
                     await Clipboard.setData(
                       ClipboardData(text: release.page.toString()),
                     );
                     if (dialogContext.mounted) Navigator.pop(dialogContext);
-                  }
-                },
-                child: const Text('Apri aggiornamento'),
-              ),
+                  },
+                  child: const Text('Copia link'),
+                ),
+                FilledButton(
+                  onPressed: () async {
+                    final opened = await launchUrl(
+                      release.page,
+                      mode: LaunchMode.externalApplication,
+                    );
+                    if (!opened && dialogContext.mounted) {
+                      await Clipboard.setData(
+                        ClipboardData(text: release.page.toString()),
+                      );
+                      if (dialogContext.mounted) Navigator.pop(dialogContext);
+                    }
+                  },
+                  child: const Text('Apri aggiornamento'),
+                ),
+              ],
             ],
           ),
         );
@@ -167,6 +198,125 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       }
     } finally {
       checkingUpdates = false;
+    }
+  }
+
+  Future<void> installUpdate(LoonaRelease release) async {
+    final url = release.androidApk;
+    if (url == null) return;
+    const channel = MethodChannel('com.antocom.loona/device');
+    final progress = ValueNotifier<double?>(null);
+    final status = ValueNotifier<String>('Scarico Loona ${release.version}…');
+    var cancelled = false, dialogOpen = true;
+    final client = http.Client();
+    IOSink? sink;
+    if (!mounted) return;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          title: Text('Aggiornamento a Loona ${release.version}'),
+          content: SizedBox(
+            width: 360,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ValueListenableBuilder<double?>(
+                  valueListenable: progress,
+                  builder: (context, value, _) =>
+                      LinearProgressIndicator(value: value),
+                ),
+                const SizedBox(height: 12),
+                ValueListenableBuilder<String>(
+                  valueListenable: status,
+                  builder: (context, value, _) => Text(value),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                cancelled = true;
+                dialogOpen = false;
+                Navigator.pop(dialogContext);
+              },
+              child: const Text('Annulla'),
+            ),
+          ],
+        ),
+      ),
+    );
+    try {
+      final dir = await channel.invokeMethod<String>('updateCacheDirectory');
+      if (dir == null || dir.isEmpty) {
+        throw Exception('Cartella non disponibile');
+      }
+      final file = File(
+        '$dir${Platform.pathSeparator}loona-${release.version}.apk',
+      );
+      if (await file.exists()) await file.delete();
+      final response = await client.send(http.Request('GET', url));
+      if (response.statusCode != 200) {
+        throw Exception('Errore ${response.statusCode}');
+      }
+      final total = response.contentLength;
+      var received = 0;
+      sink = file.openWrite();
+      await for (final chunk in response.stream) {
+        if (cancelled) break;
+        sink.add(chunk);
+        received += chunk.length;
+        if (total != null && total > 0) progress.value = received / total;
+      }
+      await sink.flush();
+      await sink.close();
+      sink = null;
+      if (cancelled) {
+        if (await file.exists()) await file.delete();
+        return;
+      }
+      if (dialogOpen && mounted) {
+        dialogOpen = false;
+        Navigator.of(context, rootNavigator: true).pop();
+      }
+      pendingApkPath = file.path;
+      final outcome = await channel.invokeMethod<String>(
+        'installApk',
+        {'path': file.path, 'requestPermission': true},
+      );
+      if (outcome == 'started') pendingApkPath = null;
+      if (outcome == 'permission' && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Consenti le installazioni da Loona e tocca di nuovo Aggiorna ora.',
+            ),
+          ),
+        );
+      }
+    } catch (_) {
+      if (dialogOpen && mounted) {
+        dialogOpen = false;
+        Navigator.of(context, rootNavigator: true).pop();
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Download non riuscito. Controlla la connessione e riprova.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      client.close();
+      try {
+        await sink?.close();
+      } catch (_) {}
     }
   }
 
@@ -488,6 +638,53 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     });
   }
 
+  Future<void> showCatalogs() async {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Cataloghi'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            FocusTile(
+              autofocus: true,
+              onTap: () => Navigator.pop(dialogContext, 'radarr'),
+              child: const Row(
+                children: [
+                  Icon(Icons.movie, size: 22),
+                  SizedBox(width: 12),
+                  Expanded(child: Text('Configura Radarr')),
+                ],
+              ),
+            ),
+            FocusTile(
+              onTap: () => Navigator.pop(dialogContext, 'sonarr'),
+              child: const Row(
+                children: [
+                  Icon(Icons.tv, size: 22),
+                  SizedBox(width: 12),
+                  Expanded(child: Text('Configura Sonarr')),
+                ],
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Chiudi'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || choice == null) return;
+    if (choice == 'radarr') {
+      await showRadarrSettings(context);
+    } else {
+      await showSonarrSettings(context);
+    }
+  }
+
   void open(LoonaItem item) {
     final local = item.external
         ? items
@@ -671,30 +868,27 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
               if (side) const Spacer(),
               actionButton('Aggiornamenti', Icons.system_update_alt,
                   () => checkUpdates(manual: true)),
-              PopupMenuButton<String>(
-                tooltip: 'Impostazioni cataloghi',
-                onSelected: (value) => value == 'sonarr'
-                    ? showSonarrSettings(context)
-                    : showRadarrSettings(context),
-                itemBuilder: (_) => const [
-                  PopupMenuItem(value: 'radarr', child: Text('Configura Radarr')),
-                  PopupMenuItem(value: 'sonarr', child: Text('Configura Sonarr')),
-                ],
-                icon: side ? null : const Icon(Icons.movie_edit),
-                child: side
-                    ? const Row(
-                        children: [
-                          Icon(Icons.movie_edit, size: 22),
-                          SizedBox(width: 12),
-                          Text('Cataloghi'),
-                        ],
-                      )
-                    : null,
-              ),
+              actionButton('Cataloghi', Icons.movie_edit, showCatalogs),
               actionButton('Preferenze', Icons.settings, showPreferences),
               actionButton('Aggiorna libreria', Icons.refresh,
                   () { if (!busy) refreshLibrary(); }),
               actionButton('Disconnetti', Icons.logout, disconnect),
+              if (side)
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(20, 12, 20, 18),
+                  child: Text(
+                    'v$loonaVersion',
+                    style: TextStyle(fontSize: 11, color: Colors.white38),
+                  ),
+                )
+              else
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 10),
+                  child: Text(
+                    'v$loonaVersion',
+                    style: TextStyle(fontSize: 11, color: Colors.white38),
+                  ),
+                ),
             ],
           );
           final grid = LibraryGrid(
@@ -867,46 +1061,110 @@ class FocusTile extends StatefulWidget {
 
 class _FocusTileState extends State<FocusTile> {
   bool focused = false;
+
   void focusChanged(bool value) {
     setState(() => focused = value);
     if (!value) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        Scrollable.ensureVisible(
-          context,
-          duration: const Duration(milliseconds: 260),
-          curve: Curves.easeOutCubic,
-          alignment: .18,
-        );
-      }
+      if (mounted) _reveal();
     });
+  }
+
+  /// Scrolls each enclosing list only when the focused tile is outside the
+  /// visible area, keeping it centered in horizontal rows and with a margin
+  /// in the page.
+  void _reveal() {
+    final target = context.findRenderObject();
+    if (target is! RenderBox || !target.attached) return;
+    RenderObject? node = target.parent;
+    while (node != null) {
+      if (node is RenderAbstractViewport && node is RenderViewportBase) {
+        final offset = node.offset;
+        if (offset is ScrollPosition &&
+            offset.hasViewportDimension &&
+            offset.hasPixels) {
+          final horizontal = offset.axis == Axis.horizontal;
+          final reveal = node.getOffsetToReveal(target, 0);
+          final extent = horizontal ? target.size.width : target.size.height;
+          final viewport = offset.viewportDimension;
+          final margin = (viewport * .1).clamp(24.0, 72.0);
+          double? desired;
+          if (horizontal) {
+            desired = reveal.offset - (viewport - extent) / 2;
+          } else {
+            final start = reveal.offset, end = start + extent;
+            final viewStart = offset.pixels, viewEnd = viewStart + viewport;
+            if (start < viewStart + margin) {
+              desired = start - margin;
+            } else if (end > viewEnd - margin) {
+              desired = end - viewport + margin;
+            }
+          }
+          if (desired != null) {
+            final next = desired.clamp(
+              offset.minScrollExtent,
+              offset.maxScrollExtent,
+            );
+            if ((next - offset.pixels).abs() >= 1) {
+              offset.animateTo(
+                next.toDouble(),
+                duration: const Duration(milliseconds: 240),
+                curve: Curves.easeOutCubic,
+              );
+            }
+          }
+        }
+      }
+      node = node.parent;
+    }
   }
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.all(3),
-    child: Material(
-      color: widget.selected
-          ? accent.withValues(alpha: .22)
-          : Colors.transparent,
-      borderRadius: BorderRadius.circular(12),
-      child: InkWell(
-        autofocus: widget.autofocus,
-        focusNode: widget.focusNode,
+    padding: const EdgeInsets.all(2),
+    child: AnimatedScale(
+      scale: focused ? 1.035 : 1,
+      duration: const Duration(milliseconds: 140),
+      curve: Curves.easeOutCubic,
+      child: Material(
+        color: Colors.transparent,
         borderRadius: BorderRadius.circular(12),
-        onFocusChange: focusChanged,
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: focused ? accent : Colors.transparent,
-              width: 3,
+        child: InkWell(
+          autofocus: widget.autofocus,
+          focusNode: widget.focusNode,
+          borderRadius: BorderRadius.circular(12),
+          focusColor: Colors.transparent,
+          hoverColor: Colors.transparent,
+          highlightColor: Colors.transparent,
+          splashColor: Colors.transparent,
+          onFocusChange: focusChanged,
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            curve: Curves.easeOutCubic,
+            decoration: BoxDecoration(
+              color: focused
+                  ? accent.withValues(alpha: .16)
+                  : widget.selected
+                  ? accent.withValues(alpha: .14)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: focused ? accent : Colors.transparent,
+                width: 3,
+              ),
+              boxShadow: focused
+                  ? [
+                      BoxShadow(
+                        color: accent.withValues(alpha: .35),
+                        blurRadius: 16,
+                      ),
+                    ]
+                  : const [],
             ),
+            padding: const EdgeInsets.all(6),
+            child: widget.child,
           ),
-          padding: const EdgeInsets.all(8),
-          child: widget.child,
         ),
       ),
     ),
@@ -2442,6 +2700,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   StreamSubscription<bool>? buffering;
   Timer? bufferingTimer;
   final FocusNode playFocus = FocusNode(debugLabel: 'Play');
+  final FocusNode rootFocus = FocusNode(debugLabel: 'Player');
   bool dialogOpen = false;
   PlaybackPlan? plan;
   int? selectedServerAudio, selectedServerSubtitle;
@@ -2488,6 +2747,11 @@ class _PlaybackPageState extends State<PlaybackPage> {
     hideTimer = Timer(Duration(seconds: widget.tv ? 10 : 5), () {
       if (mounted && error.isEmpty && !dialogOpen && player.state.playing) {
         setState(() => controls = false);
+        if (widget.tv) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && !controls) rootFocus.requestFocus();
+          });
+        }
       }
     });
   }
@@ -2558,6 +2822,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
           ('cache', 'yes'),
           ('cache-secs', '20'),
           ('video-sync', 'audio'),
+          ('framedrop', 'vo'),
         ]) {
           try {
             await native.setProperty(property, value);
@@ -2719,6 +2984,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     bufferingTimer?.cancel();
     buffering?.cancel();
     playFocus.dispose();
+    rootFocus.dispose();
     player.dispose();
     super.dispose();
   }
@@ -3221,12 +3487,16 @@ class _PlaybackPageState extends State<PlaybackPage> {
 
   @override
   Widget build(BuildContext context) => Focus(
+    focusNode: rootFocus,
     autofocus: true,
     onKeyEvent: (node, event) {
       if (event is! KeyDownEvent) return KeyEventResult.ignored;
-      final wasHidden = !controls;
-      reveal(focusPlay: wasHidden);
-      return wasHidden ? KeyEventResult.handled : KeyEventResult.ignored;
+      if (!controls) {
+        reveal(focusPlay: true);
+        return KeyEventResult.handled;
+      }
+      reveal();
+      return KeyEventResult.ignored;
     },
     child: Scaffold(
       backgroundColor: Colors.black,
@@ -3237,7 +3507,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
             controller: video,
             controls: NoVideoControls,
             fit: BoxFit.contain,
-            filterQuality: FilterQuality.high,
+            filterQuality: FilterQuality.medium,
             subtitleViewConfiguration: subtitleAppearance.view(
               MediaQuery.sizeOf(context).height,
             ),
