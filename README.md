@@ -47,7 +47,7 @@ Client indipendente per la propria libreria video e per server Emby con account 
 - Riproduzione dal server, aggiornamento dello stato visto e comunicazione dei progressi.
 - Download dei file consentiti dal server per la riproduzione locale.
 
-Il supporto ai formati dipende da AVFoundation e dagli stream offerti dal server. Alcuni file, inclusi molti MKV, possono richiedere conversione sul server. L’accesso al server viene richiesto a ogni nuova apertura dell’app. Le credenziali non vengono salvate su disco.
+Il supporto ai formati dipende da AVFoundation e dagli stream offerti dal server. Alcuni file, inclusi molti MKV, possono richiedere conversione sul server. La sessione Emby viene ricordata sul dispositivo. Durante la riproduzione è possibile scegliere audio e sottotitoli, cercare sottotitoli online tramite il server e regolarne la sincronizzazione in millisecondi. I sottotitoli impressi nel video non sono regolabili.
 
 ## Compilazione su GitHub
 
@@ -71,7 +71,7 @@ L’app e lo ZIP vengono creati in `dist/`.
 
 ## Ambito ancora da sviluppare
 
-La parità completa con Emby Premiere richiede anche funzionalità lato server. Questo primo client non include ancora Live TV e DVR, salto delle sigle, cinema intro, selezione avanzata di audio e sottotitoli, ricerca sottotitoli, conversioni pianificate, gestione utenti e backup. Le funzionalità amministrative e di elaborazione richiedono un server che le implementi e le autorizzi.
+La parità completa con Emby Premiere richiede anche funzionalità lato server. Restano da sviluppare Live TV e DVR, salto delle sigle, cinema intro, conversioni pianificate, gestione utenti e backup. Le funzionalità amministrative e di elaborazione richiedono un server che le implementi e le autorizzi.
 
 ## Riferimenti
 
@@ -109,3 +109,9 @@ This product uses the TMDB API but is not endorsed or certified by TMDB.
 Per Rotten Tomatoes la scheda rimanda alla [richiesta di licenza](https://www.rottentomatoes.com/help_desk/licensing).
 L’integrazione richiede le specifiche e le condizioni del servizio concesso in licenza.
 Non vengono richieste password degli account IMDb o Rotten Tomatoes.
+
+### Avvisi di aggiornamento
+
+Loona controlla l’ultima release pubblica su GitHub all’avvio e periodicamente mentre è aperta. Su macOS, Windows, Android e TV mostra un avviso quando trova una versione più recente. È disponibile anche un controllo manuale. L’avviso permette di consultare la release.
+
+Le versioni precedenti alla 0.6.1 non includono il controllo e richiedono un aggiornamento manuale iniziale. Il controllo richiede una connessione a GitHub. Gli avvisi funzionano con l’app aperta. Le notifiche push a dispositivo inattivo richiedono un servizio di invio dedicato. L’installazione resta gestita dall’utente o dallo store della piattaforma.

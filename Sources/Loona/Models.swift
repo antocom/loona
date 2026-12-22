@@ -94,6 +94,33 @@ struct LoginResult: Decodable {
     let User: UserInfo
     let AccessToken: String
 }
+struct EmbyMediaTrack: Decodable {
+    let Index: Int?
+    let type: String?
+    enum CodingKeys: String, CodingKey {
+        case Index, Language, DisplayTitle, Title, Codec, IsDefault, IsTextSubtitleStream
+        case type = "Type"
+    }
+    let Language: String?
+    let DisplayTitle: String?
+    let Title: String?
+    let Codec: String?
+    let IsDefault: Bool?
+    let IsTextSubtitleStream: Bool?
+
+    var isText: Bool {
+        if let IsTextSubtitleStream { return IsTextSubtitleStream }
+        return ["srt", "subrip", "ass", "ssa", "webvtt", "vtt", "ttml", "mov_text"].contains(Codec?.lowercased() ?? "")
+    }
+
+    var name: String {
+        if let DisplayTitle, !DisplayTitle.isEmpty { return DisplayTitle }
+        let language = Language.flatMap { Locale.current.localizedString(forLanguageCode: $0) }
+        return [Title, language, Codec?.uppercased()].compactMap { $0 }.filter { !$0.isEmpty }
+            .joined(separator: " · ")
+    }
+}
+
 struct PlaybackInfo: Decodable {
     struct Source: Decodable {
         let Id: String
@@ -103,6 +130,7 @@ struct PlaybackInfo: Decodable {
         let SupportsDirectPlay: Bool?
         let Bitrate: Int?
         let Container: String?
+        let MediaStreams: [EmbyMediaTrack]?
     }
     let MediaSources: [Source]?
     let PlaySessionId: String?
@@ -111,8 +139,12 @@ struct PlaybackInfo: Decodable {
 
 enum ClientError: LocalizedError {
     case message(String)
+    case sessionExpired
     var errorDescription: String? {
-        switch self { case .message(let message): return message }
+        switch self {
+        case .message(let message): return message
+        case .sessionExpired: return "La sessione Emby è scaduta. Accedi nuovamente."
+        }
     }
 }
 

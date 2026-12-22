@@ -7,11 +7,16 @@ import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'catalog.dart';
+import 'release_updates.dart';
+import 'subtitle_timing.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 const ink = Color(0xff10121c);
 const panel = Color(0xff191c2b);
 const accent = Color(0xffb3a0ff);
+final loonaRoutes = RouteObserver<PageRoute<dynamic>>();
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -23,7 +28,14 @@ class LoonaApp extends StatelessWidget {
   const LoonaApp({super.key});
   @override
   Widget build(BuildContext context) => MaterialApp(
+    shortcuts: {
+      ...WidgetsApp.defaultShortcuts,
+      const SingleActivator(LogicalKeyboardKey.select): const ActivateIntent(),
+      const SingleActivator(LogicalKeyboardKey.gameButtonA):
+          const ActivateIntent(),
+    },
     title: 'Loona',
+    navigatorObservers: [loonaRoutes],
     debugShowCheckedModeBanner: false,
     theme: ThemeData.dark(useMaterial3: true).copyWith(
       scaffoldBackgroundColor: ink,
@@ -40,24 +52,128 @@ class LibraryPage extends StatefulWidget {
   State<LibraryPage> createState() => _LibraryPageState();
 }
 
-class _LibraryPageState extends State<LibraryPage> {
+class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   final emby = EmbyClient();
   final address = TextEditingController();
   final username = TextEditingController();
   final password = TextEditingController();
   List<LoonaItem> items = [];
   String section = 'Home', error = '';
-  bool busy = false, connected = false;
+  bool busy = false, connected = false, restoring = true;
+  static const sessionStorage = FlutterSecureStorage();
+  static const sessionKey = 'emby.session';
   bool tv = false;
+  bool themeEnabled = true;
+  List<String> savedServers = [];
+  final updates = ReleaseUpdates();
+  Timer? updateTimer;
+  String? notifiedTag;
+  bool checkingUpdates = false;
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     loadPreferences();
+    WidgetsBinding.instance.addPostFrameCallback((_) => checkUpdates());
+    updateTimer = Timer.periodic(
+      const Duration(hours: 6),
+      (_) => checkUpdates(),
+    );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      checkUpdates();
+      if (connected && items.isEmpty && !busy) refreshLibrary();
+    }
+  }
+
+  Future<void> checkUpdates({bool manual = false}) async {
+    if (checkingUpdates) return;
+    checkingUpdates = true;
+    try {
+      final release = await updates.check(manual: manual);
+      if (!mounted) return;
+      if (release != null && (manual || notifiedTag != release.tag)) {
+        notifiedTag = release.tag;
+        if (ModalRoute.of(context)?.isCurrent != true && !manual) {
+          notifiedTag = null;
+          return;
+        }
+        await showDialog<void>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: Text('Loona ${release.version} disponibile'),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 480, maxHeight: 350),
+              child: SingleChildScrollView(
+                child: Text(
+                  release.notes.isEmpty
+                      ? 'È disponibile una nuova versione di Loona.'
+                      : release.notes,
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Più tardi'),
+              ),
+              TextButton(
+                onPressed: () async {
+                  await Clipboard.setData(
+                    ClipboardData(text: release.page.toString()),
+                  );
+                  if (dialogContext.mounted) Navigator.pop(dialogContext);
+                },
+                child: const Text('Copia link'),
+              ),
+              FilledButton(
+                onPressed: () async {
+                  final opened = await launchUrl(
+                    release.page,
+                    mode: LaunchMode.externalApplication,
+                  );
+                  if (!opened && dialogContext.mounted) {
+                    await Clipboard.setData(
+                      ClipboardData(text: release.page.toString()),
+                    );
+                    if (dialogContext.mounted) Navigator.pop(dialogContext);
+                  }
+                },
+                child: const Text('Apri aggiornamento'),
+              ),
+            ],
+          ),
+        );
+      } else if (manual) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('Loona è aggiornato.')));
+      }
+    } catch (_) {
+      if (manual && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Impossibile verificare gli aggiornamenti. Riprova più tardi.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      checkingUpdates = false;
+    }
   }
 
   Future<void> loadPreferences() async {
     final prefs = await SharedPreferences.getInstance();
+    themeEnabled = prefs.getBool('seriesThemeEnabled') ?? true;
     address.text = prefs.getString('server') ?? '';
+    savedServers =
+        prefs.getStringList('servers') ??
+        [if (address.text.isNotEmpty) address.text];
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       try {
         tv =
@@ -70,13 +186,103 @@ class _LibraryPageState extends State<LibraryPage> {
       }
     }
     if (tv) {
+      try {
+        final codecs = await const MethodChannel(
+          'com.antocom.loona/device',
+        ).invokeMapMethod<String, String>('playbackCodecs');
+        emby.tvVideoCodecs = codecs?['video'] ?? 'h264';
+        emby.tvAudioCodecs = codecs?['audio'] ?? 'aac';
+      } on MissingPluginException {
+        // Use the conservative default codecs.
+      }
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     }
-    if (mounted) setState(() {});
+    await restoreSession();
+  }
+
+  Future<void> restoreSession() async {
+    try {
+      final saved = await sessionStorage.read(key: sessionKey);
+      if (saved != null && emby.restore(object(jsonDecode(saved)))) {
+        if (!mounted) return;
+        setState(() {
+          connected = true;
+          restoring = false;
+        });
+        await refreshLibrary();
+        return;
+      }
+    } catch (_) {
+      // The connection form remains available if local storage cannot be read.
+    }
+    if (mounted) setState(() => restoring = false);
+  }
+
+  Future<void> refreshLibrary() async {
+    if (!connected) return;
+    if (mounted) {
+      setState(() {
+        busy = true;
+        error = '';
+      });
+    }
+    try {
+      final result = await emby.items();
+      if (mounted) setState(() => items = result);
+    } on EmbyHttpError catch (e) {
+      if (e.status == 401) {
+        try {
+          await sessionStorage.delete(key: sessionKey);
+        } catch (_) {
+          // Continue with the expired session cleared in memory.
+        }
+        emby.disconnect();
+        if (mounted) {
+          setState(() {
+            connected = false;
+            items = [];
+            error = e.toString();
+          });
+        }
+      } else if (mounted) {
+        setState(() => error = e.toString());
+      }
+    } catch (_) {
+      if (mounted) setState(() => error = 'Server non disponibile. Riprova.');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> disconnect() async {
+    try {
+      await sessionStorage.delete(key: sessionKey);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Impossibile rimuovere la sessione salvata. Riprova.',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    emby.disconnect();
+    if (mounted) {
+      setState(() {
+        connected = false;
+        items = [];
+        error = '';
+      });
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    updateTimer?.cancel();
     address.dispose();
     username.dispose();
     password.dispose();
@@ -91,19 +297,43 @@ class _LibraryPageState extends State<LibraryPage> {
     });
     try {
       await emby.login(address.text, username.text, password.text);
-      final result = await emby.items();
+      final session = emby.session;
+      if (session != null) {
+        try {
+          await sessionStorage.write(
+            key: sessionKey,
+            value: jsonEncode(session),
+          );
+        } catch (_) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Impossibile ricordare la sessione su questo dispositivo.',
+                ),
+              ),
+            );
+          }
+        }
+      }
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('server', address.text.trim());
+      final server = address.text.trim();
+      await prefs.setString('server', server);
+      savedServers = [
+        server,
+        ...savedServers.where((s) => s != server),
+      ].take(10).toList();
+      await prefs.setStringList('servers', savedServers);
       password.clear();
       if (mounted) {
         setState(() {
-          items = result;
           connected = true;
           section = 'Home';
         });
       }
+      await refreshLibrary();
     } catch (e) {
-      emby.disconnect();
+      if (!connected) emby.disconnect();
       if (mounted) setState(() => error = e.toString());
     } finally {
       if (mounted) setState(() => busy = false);
@@ -128,14 +358,22 @@ class _LibraryPageState extends State<LibraryPage> {
         : null;
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) =>
-            DetailPage(item: local ?? item, emby: emby, library: items),
+        builder: (_) => DetailPage(
+          item: local ?? item,
+          emby: emby,
+          library: items,
+          tv: tv,
+          themeEnabled: themeEnabled,
+        ),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    if (restoring) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
     if (!connected) {
       return Scaffold(
         body: Center(
@@ -148,7 +386,11 @@ class _LibraryPageState extends State<LibraryPage> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Image.asset('assets/branding/loona-icon.png', width: 72, height: 72),
+                    Image.asset(
+                      'assets/branding/loona-icon.png',
+                      width: 72,
+                      height: 72,
+                    ),
                     const SizedBox(height: 12),
                     const Text(
                       'Loona',
@@ -159,28 +401,64 @@ class _LibraryPageState extends State<LibraryPage> {
                       ),
                     ),
                     const Text('Connetti il tuo server Emby'),
+                    TextButton(
+                      onPressed: () => checkUpdates(manual: true),
+                      child: const Text('Controlla aggiornamenti'),
+                    ),
                     const SizedBox(height: 24),
-                    TextField(
-                      controller: address,
-                      autofocus: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Indirizzo server',
+                    if (savedServers.isNotEmpty)
+                      for (final server in savedServers)
+                        FocusTile(
+                          selected: address.text == server,
+                          onTap: () => setState(() => address.text = server),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.dns),
+                              const SizedBox(width: 12),
+                              Expanded(child: Text(server)),
+                            ],
+                          ),
+                        ),
+                    if (tv) ...[
+                      RemoteLoginField(
+                        label: 'Indirizzo server',
+                        controller: address,
+                        autofocus: true,
                       ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: username,
-                      decoration: const InputDecoration(
-                        labelText: 'Nome utente',
+                      RemoteLoginField(
+                        label: 'Nome utente',
+                        controller: username,
                       ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: password,
-                      obscureText: true,
-                      onSubmitted: (_) => connect(),
-                      decoration: const InputDecoration(labelText: 'Password'),
-                    ),
+                      RemoteLoginField(
+                        label: 'Password',
+                        controller: password,
+                        secret: true,
+                      ),
+                    ] else ...[
+                      TextField(
+                        controller: address,
+                        autofocus: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Indirizzo server',
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: username,
+                        decoration: const InputDecoration(
+                          labelText: 'Nome utente',
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: password,
+                        obscureText: true,
+                        onSubmitted: (_) => connect(),
+                        decoration: const InputDecoration(
+                          labelText: 'Password',
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 20),
                     FilledButton(
                       onPressed: busy ? null : connect,
@@ -228,9 +506,20 @@ class _LibraryPageState extends State<LibraryPage> {
                   padding: EdgeInsets.all(20),
                   child: Row(
                     children: [
-                      Image(image: AssetImage('assets/branding/loona-icon.png'), width: 38, height: 38),
+                      Image(
+                        image: AssetImage('assets/branding/loona-icon.png'),
+                        width: 38,
+                        height: 38,
+                      ),
                       SizedBox(width: 10),
-                      Text('Loona', style: TextStyle(fontSize: 30, color: accent, fontWeight: FontWeight.bold)),
+                      Text(
+                        'Loona',
+                        style: TextStyle(
+                          fontSize: 30,
+                          color: accent,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -238,24 +527,46 @@ class _LibraryPageState extends State<LibraryPage> {
                 navButton(nav[i], [Icons.home, Icons.movie, Icons.tv][i]),
               if (side) const Spacer(),
               IconButton(
-                tooltip: 'Disconnetti',
-                onPressed: () {
-                  emby.disconnect();
-                  setState(() {
-                    connected = false;
-                    items = [];
-                  });
+                tooltip: 'Controlla aggiornamenti',
+                onPressed: () => checkUpdates(manual: true),
+                icon: const Icon(Icons.system_update_alt),
+              ),
+              IconButton(
+                tooltip: themeEnabled
+                    ? 'Disattiva temi delle serie'
+                    : 'Attiva temi delle serie',
+                onPressed: () async {
+                  setState(() => themeEnabled = !themeEnabled);
+                  final prefs = await SharedPreferences.getInstance();
+                  await prefs.setBool('seriesThemeEnabled', themeEnabled);
                 },
+                icon: Icon(themeEnabled ? Icons.music_note : Icons.music_off),
+              ),
+              IconButton(
+                tooltip: 'Aggiorna libreria',
+                onPressed: busy ? null : refreshLibrary,
+                icon: const Icon(Icons.refresh),
+              ),
+              IconButton(
+                tooltip: 'Disconnetti',
+                onPressed: disconnect,
                 icon: const Icon(Icons.logout),
               ),
             ],
           );
-          final content = LibraryGrid(
+          final grid = LibraryGrid(
             items: visible,
             title: section,
             emby: emby,
             open: open,
             tv: tv,
+          );
+          final content = Column(
+            children: [
+              if (busy) const LinearProgressIndicator(),
+              if (error.isNotEmpty) Text(error),
+              Expanded(child: grid),
+            ],
           );
           return side
               ? Row(
@@ -282,16 +593,115 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 }
 
+class RemoteLoginField extends StatelessWidget {
+  final String label;
+  final TextEditingController controller;
+  final bool secret, autofocus;
+  const RemoteLoginField({
+    super.key,
+    required this.label,
+    required this.controller,
+    this.secret = false,
+    this.autofocus = false,
+  });
+
+  @override
+  Widget build(BuildContext context) =>
+      ValueListenableBuilder<TextEditingValue>(
+        valueListenable: controller,
+        builder: (context, value, _) => FocusTile(
+          autofocus: autofocus,
+          onTap: () async {
+            final result = await showDialog<String>(
+              context: context,
+              builder: (_) => RemoteTextEditor(
+                label: label,
+                initial: controller.text,
+                secret: secret,
+              ),
+            );
+            if (result != null) controller.text = result;
+          },
+          child: Row(
+            children: [
+              Icon(secret ? Icons.lock_outline : Icons.edit),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  '$label\n${value.text.isEmpty
+                      ? "Premi OK per inserire"
+                      : secret
+                      ? "••••••"
+                      : value.text}',
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+}
+
+class RemoteTextEditor extends StatefulWidget {
+  final String label, initial;
+  final bool secret;
+  const RemoteTextEditor({
+    super.key,
+    required this.label,
+    required this.initial,
+    required this.secret,
+  });
+  @override
+  State<RemoteTextEditor> createState() => _RemoteTextEditorState();
+}
+
+class _RemoteTextEditorState extends State<RemoteTextEditor> {
+  late final TextEditingController edit = TextEditingController(
+    text: widget.initial,
+  );
+  @override
+  void dispose() {
+    edit.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.label),
+    content: TextField(
+      controller: edit,
+      autofocus: true,
+      obscureText: widget.secret,
+      keyboardType: widget.label == 'Indirizzo server'
+          ? TextInputType.url
+          : TextInputType.text,
+      textInputAction: TextInputAction.done,
+      onSubmitted: (value) => Navigator.pop(context, value),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Annulla'),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.pop(context, edit.text),
+        child: const Text('Conferma'),
+      ),
+    ],
+  );
+}
+
 class FocusTile extends StatefulWidget {
   final Widget child;
   final VoidCallback onTap;
   final bool selected, autofocus;
+  final FocusNode? focusNode;
   const FocusTile({
     super.key,
     required this.child,
     required this.onTap,
     this.selected = false,
     this.autofocus = false,
+    this.focusNode,
   });
   @override
   State<FocusTile> createState() => _FocusTileState();
@@ -309,6 +719,7 @@ class _FocusTileState extends State<FocusTile> {
       borderRadius: BorderRadius.circular(12),
       child: InkWell(
         autofocus: widget.autofocus,
+        focusNode: widget.focusNode,
         borderRadius: BorderRadius.circular(12),
         onFocusChange: (v) => setState(() => focused = v),
         onTap: widget.onTap,
@@ -466,17 +877,21 @@ class DetailPage extends StatefulWidget {
   final LoonaItem item;
   final EmbyClient emby;
   final List<LoonaItem> library;
+  final bool tv, themeEnabled;
   const DetailPage({
     super.key,
     required this.item,
     required this.emby,
     required this.library,
+    this.tv = false,
+    this.themeEnabled = true,
   });
   @override
   State<DetailPage> createState() => _DetailPageState();
 }
 
-class _DetailPageState extends State<DetailPage> {
+class _DetailPageState extends State<DetailPage>
+    with RouteAware, WidgetsBindingObserver {
   late LoonaItem item = widget.item;
   final cinema = CinemaCatalog(http.Client());
   List<LoonaItem> similar = [];
@@ -484,14 +899,71 @@ class _DetailPageState extends State<DetailPage> {
   List<String> cast = [];
   Uri? externalLogo;
   String notice = '';
+  Player? themePlayer;
+  int themeGeneration = 0;
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     load();
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route is PageRoute<dynamic>) loonaRoutes.subscribe(this, route);
+  }
+
+  @override
+  void didPush() => startTheme();
+  @override
+  void didPopNext() => startTheme();
+  @override
+  void didPushNext() => stopTheme();
+  @override
+  void didPop() => stopTheme();
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        ModalRoute.of(context)?.isCurrent == true) {
+      startTheme();
+    } else if (state != AppLifecycleState.resumed) {
+      stopTheme();
+    }
+  }
+
+  Future<void> startTheme() async {
+    if (!widget.themeEnabled || item.external || item.type != 'Series') return;
+    stopTheme();
+    final generation = themeGeneration;
+    try {
+      final url = await widget.emby.seriesTheme(item.id);
+      if (!mounted || generation != themeGeneration || url == null) return;
+      final next = Player();
+      themePlayer = next;
+      await next.setVolume(25);
+      await next.setPlaylistMode(PlaylistMode.single);
+      if (!mounted || generation != themeGeneration) return;
+      await next.open(Media(url.toString(), httpHeaders: widget.emby.headers));
+    } catch (_) {
+      if (generation == themeGeneration) stopTheme();
+    }
+  }
+
+  void stopTheme() {
+    themeGeneration++;
+    final previous = themePlayer;
+    themePlayer = null;
+    if (previous != null) unawaited(previous.dispose());
+  }
+
+  @override
   void dispose() {
+    loonaRoutes.unsubscribe(this);
+    WidgetsBinding.instance.removeObserver(this);
+    stopTheme();
     cinema.client.close();
     super.dispose();
   }
@@ -558,6 +1030,8 @@ class _DetailPageState extends State<DetailPage> {
           item: local ?? title,
           emby: widget.emby,
           library: widget.library,
+          tv: widget.tv,
+          themeEnabled: widget.themeEnabled,
         ),
       ),
     );
@@ -565,7 +1039,8 @@ class _DetailPageState extends State<DetailPage> {
 
   void play() => Navigator.of(context).push(
     MaterialPageRoute(
-      builder: (_) => PlaybackPage(item: item, emby: widget.emby),
+      builder: (_) =>
+          PlaybackPage(item: item, emby: widget.emby, tv: widget.tv),
     ),
   );
   @override
@@ -955,7 +1430,13 @@ class _PersonPageState extends State<PersonPage> {
 class PlaybackPage extends StatefulWidget {
   final LoonaItem item;
   final EmbyClient emby;
-  const PlaybackPage({super.key, required this.item, required this.emby});
+  final bool tv;
+  const PlaybackPage({
+    super.key,
+    required this.item,
+    required this.emby,
+    this.tv = false,
+  });
   @override
   State<PlaybackPage> createState() => _PlaybackPageState();
 }
@@ -976,26 +1457,74 @@ class _PlaybackPageState extends State<PlaybackPage> {
   );
   StreamSubscription<String>? errors;
   StreamSubscription<Duration>? positions;
+  StreamSubscription<bool>? buffering;
+  Timer? bufferingTimer;
+  final FocusNode playFocus = FocusNode(debugLabel: 'Play');
+  bool dialogOpen = false;
   PlaybackPlan? plan;
   Duration position = Duration.zero;
   int lastReport = -10;
   bool retried = false, recovering = false, controls = true;
   bool passthrough = false;
+  int subtitleDelay = 0;
   Timer? hideTimer;
   String error = '';
-  void reveal() {
+  void reveal({bool focusPlay = false}) {
     if (!mounted) return;
-    setState(() => controls = true);
+    if (!controls) setState(() => controls = true);
+    if (focusPlay && widget.tv) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && controls) playFocus.requestFocus();
+      });
+    }
     hideTimer?.cancel();
-    hideTimer = Timer(const Duration(seconds: 5), () {
-      if (mounted && error.isEmpty) setState(() => controls = false);
+    hideTimer = Timer(Duration(seconds: widget.tv ? 10 : 5), () {
+      if (mounted && error.isEmpty && !dialogOpen && player.state.playing) {
+        setState(() => controls = false);
+      }
     });
+  }
+
+  Widget controlButton(
+    IconData icon,
+    String label,
+    VoidCallback action, {
+    bool primary = false,
+  }) {
+    if (!widget.tv) {
+      return IconButton(tooltip: label, onPressed: action, icon: Icon(icon));
+    }
+    return FocusTile(
+      focusNode: primary ? playFocus : null,
+      onTap: () {
+        reveal();
+        action();
+      },
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [Icon(icon), const SizedBox(width: 8), Text(label)],
+      ),
+    );
   }
 
   @override
   void initState() {
     super.initState();
     errors = player.stream.error.listen((_) => recover());
+    buffering = player.stream.buffering.listen((waiting) {
+      bufferingTimer?.cancel();
+      if (waiting) {
+        bufferingTimer = Timer(const Duration(seconds: 15), () {
+          if (mounted &&
+              player.state.buffering &&
+              !retried &&
+              plan != null &&
+              plan?.method != 'Transcode') {
+            recover();
+          }
+        });
+      }
+    });
     positions = player.stream.position.listen((p) {
       position = p;
       if (p.inSeconds - lastReport >= 10) {
@@ -1008,11 +1537,25 @@ class _PlaybackPageState extends State<PlaybackPage> {
 
   Future<void> start() async {
     try {
+      final prefs = await SharedPreferences.getInstance();
+      subtitleDelay = clampSubtitleDelay(prefs.getInt('subtitleDelayMs') ?? 0);
       final native = player.platform;
       if (native is NativePlayer) {
-        await native.setProperty('audio-channels', 'auto');
+        for (final (property, value) in [
+          ('sub-delay', (subtitleDelay / 1000).toString()),
+          ('audio-channels', 'auto'),
+          ('cache', 'yes'),
+          ('cache-secs', '20'),
+          ('video-sync', 'audio'),
+        ]) {
+          try {
+            await native.setProperty(property, value);
+          } catch (_) {
+            // Some playback backends do not support every option.
+          }
+        }
       }
-      plan = await widget.emby.playback(widget.item);
+      plan = await widget.emby.playback(widget.item, television: widget.tv);
       if (!mounted) return;
       position = Duration(seconds: widget.item.resume.floor());
       await player.open(
@@ -1023,7 +1566,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
         ),
       );
       report('Sessions/Playing');
-      reveal();
+      reveal(focusPlay: true);
     } catch (e) {
       if (mounted) setState(() => error = e.toString());
     }
@@ -1041,7 +1584,11 @@ class _PlaybackPageState extends State<PlaybackPage> {
     retried = true;
     recovering = true;
     try {
-      final next = await widget.emby.playback(widget.item, transcode: true);
+      final next = await widget.emby.playback(
+        widget.item,
+        transcode: true,
+        television: widget.tv,
+      );
       if (!mounted) return;
       plan = next;
       await player.open(
@@ -1083,71 +1630,204 @@ class _PlaybackPageState extends State<PlaybackPage> {
     errors?.cancel();
     positions?.cancel();
     hideTimer?.cancel();
+    bufferingTimer?.cancel();
+    buffering?.cancel();
+    playFocus.dispose();
     player.dispose();
     super.dispose();
   }
 
   Future<void> tracks(bool audio) async {
+    dialogOpen = true;
+    hideTimer?.cancel();
     final tracks = player.state.tracks;
-    await showDialog<void>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, update) => AlertDialog(
+    try {
+      final action = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
           title: Text(audio ? 'Traccia audio' : 'Sottotitoli'),
           content: SizedBox(
-            width: 350,
+            width: 440,
+            height: 320,
             child: ListView(
-              shrinkWrap: true,
               children: [
-                if (audio)
-                  SwitchListTile(
-                    title: const Text('Pass-through audio'),
-                    subtitle: const Text('Richiede un’uscita compatibile.'),
-                    value: passthrough,
-                    onChanged: (value) async {
-                      final native = player.platform;
-                      if (native is NativePlayer) {
-                        await native.setProperty(
-                          'audio-spdif',
-                          value ? 'ac3,eac3,dts,dts-hd,truehd' : '',
-                        );
-                        if (mounted) setState(() => passthrough = value);
-                        update(() {});
-                      }
+                if (!audio)
+                  FocusTile(
+                    autofocus: true,
+                    onTap: () {
+                      player.setSubtitleTrack(SubtitleTrack.no());
+                      Navigator.pop(dialogContext);
                     },
+                    child: const Text('Disattivati'),
                   ),
                 if (audio)
-                  for (final t in tracks.audio)
-                    ListTile(
-                      title: Text(
+                  for (final (index, t) in tracks.audio.indexed)
+                    FocusTile(
+                      autofocus: index == 0,
+                      onTap: () {
+                        player.setAudioTrack(t);
+                        Navigator.pop(dialogContext);
+                      },
+                      child: Text(
                         [t.title, t.language, t.codec, t.id]
                             .whereType<String>()
                             .where((s) => s.isNotEmpty)
                             .join(' · '),
                       ),
-                      onTap: () {
-                        player.setAudioTrack(t);
-                        Navigator.pop(context);
-                      },
                     )
                 else
-                  for (final t in tracks.subtitle)
-                    ListTile(
-                      title: Text(
+                  for (final t in tracks.subtitle.where((t) => t.id != 'no'))
+                    FocusTile(
+                      onTap: () {
+                        player.setSubtitleTrack(t);
+                        Navigator.pop(dialogContext);
+                      },
+                      child: Text(
                         [t.title, t.language, t.id]
                             .whereType<String>()
                             .where((s) => s.isNotEmpty)
                             .join(' · '),
                       ),
-                      onTap: () {
-                        player.setSubtitleTrack(t);
-                        Navigator.pop(context);
-                      },
                     ),
               ],
             ),
           ),
+          actions: [
+            if (!audio)
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, 'sync'),
+                child: const Text('Sincronizza'),
+              ),
+            if (!audio && plan != null && widget.item.id.isNotEmpty)
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, 'online'),
+                child: const Text('Cerca online'),
+              ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Chiudi'),
+            ),
+          ],
         ),
+      );
+      if (action == 'sync' && mounted) {
+        await subtitleSync();
+      }
+      if (action == 'online' && mounted && plan != null) {
+        final uri = await showDialog<Uri>(
+          context: context,
+          builder: (_) => OnlineSubtitlesDialog(
+            emby: widget.emby,
+            item: widget.item.id,
+            source: plan!.sourceId,
+          ),
+        );
+        if (uri != null && mounted) {
+          await player.setSubtitleTrack(
+            SubtitleTrack.uri(uri.toString(), title: 'Sottotitolo scaricato'),
+          );
+        }
+      }
+    } finally {
+      dialogOpen = false;
+      reveal();
+    }
+  }
+
+  Future<void> setSubtitleDelay(int value) async {
+    subtitleDelay = clampSubtitleDelay(value);
+    final native = player.platform;
+    if (native is NativePlayer) {
+      await native.setProperty('sub-delay', (subtitleDelay / 1000).toString());
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('subtitleDelayMs', subtitleDelay);
+  }
+
+  Future<void> subtitleSync() async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, refresh) {
+          void change(int value) {
+            final task = setSubtitleDelay(value);
+            refresh(() {});
+            unawaited(
+              task.catchError((Object error) {
+                if (mounted) {
+                  ScaffoldMessenger.of(this.context).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'Sincronizzazione non disponibile per questo flusso.',
+                      ),
+                    ),
+                  );
+                }
+              }),
+            );
+          }
+
+          return AlertDialog(
+            title: const Text('Sincronizza sottotitoli'),
+            content: SizedBox(
+              width: 420,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    'Valori positivi ritardano i sottotitoli, negativi li anticipano.',
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    '$subtitleDelay ms',
+                    style: Theme.of(context).textTheme.headlineSmall,
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      FocusTile(
+                        autofocus: true,
+                        onTap: () => change(subtitleDelay - 10),
+                        child: const Text('− 10 ms'),
+                      ),
+                      FocusTile(
+                        onTap: () => change(subtitleDelay + 10),
+                        child: const Text('+ 10 ms'),
+                      ),
+                      FocusTile(
+                        onTap: () => change(0),
+                        child: const Text('Azzera'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  TextButton(
+                    onPressed: () async {
+                      final input = await showDialog<String>(
+                        context: context,
+                        builder: (_) => RemoteTextEditor(
+                          label: 'Millisecondi',
+                          initial: subtitleDelay.toString(),
+                          secret: false,
+                        ),
+                      );
+                      final value = int.tryParse(input?.trim() ?? '');
+                      if (value != null && dialogContext.mounted) change(value);
+                    },
+                    child: const Text('Inserisci valore'),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Chiudi'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -1163,7 +1843,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     onKeyEvent: (node, event) {
       if (event is! KeyDownEvent) return KeyEventResult.ignored;
       final wasHidden = !controls;
-      reveal();
+      reveal(focusPlay: wasHidden);
       return wasHidden ? KeyEventResult.handled : KeyEventResult.ignored;
     },
     child: Scaffold(
@@ -1266,43 +1946,50 @@ class _PlaybackPageState extends State<PlaybackPage> {
                         Wrap(
                           alignment: WrapAlignment.center,
                           children: [
-                            IconButton(
-                              tooltip: 'Indietro 10 s',
-                              onPressed: () => player.seek(
-                                position - const Duration(seconds: 10),
+                            controlButton(
+                              Icons.replay_10,
+                              'Indietro 10 s',
+                              () => player.seek(
+                                position > const Duration(seconds: 10)
+                                    ? position - const Duration(seconds: 10)
+                                    : Duration.zero,
                               ),
-                              icon: const Icon(Icons.replay_10),
                             ),
                             StreamBuilder<bool>(
                               stream: player.stream.playing,
                               initialData: false,
-                              builder: (_, state) => IconButton(
-                                tooltip: 'Play / pausa',
-                                onPressed: player.playOrPause,
-                                icon: Icon(
-                                  state.data == true
-                                      ? Icons.pause
-                                      : Icons.play_arrow,
-                                ),
+                              builder: (_, state) => controlButton(
+                                state.data == true
+                                    ? Icons.pause
+                                    : Icons.play_arrow,
+                                state.data == true ? 'Pausa' : 'Riproduci',
+                                player.playOrPause,
+                                primary: true,
                               ),
                             ),
-                            IconButton(
-                              tooltip: 'Avanti 10 s',
-                              onPressed: () => player.seek(
+                            controlButton(
+                              Icons.forward_10,
+                              'Avanti 10 s',
+                              () => player.seek(
                                 position + const Duration(seconds: 10),
                               ),
-                              icon: const Icon(Icons.forward_10),
                             ),
-                            IconButton(
-                              tooltip: 'Audio',
-                              onPressed: () => tracks(true),
-                              icon: const Icon(Icons.audiotrack),
+                            controlButton(
+                              Icons.audiotrack,
+                              'Audio',
+                              () => tracks(true),
                             ),
-                            IconButton(
-                              tooltip: 'Sottotitoli',
-                              onPressed: () => tracks(false),
-                              icon: const Icon(Icons.subtitles),
+                            controlButton(
+                              Icons.subtitles,
+                              'Sottotitoli',
+                              () => tracks(false),
                             ),
+                            if (widget.tv)
+                              controlButton(Icons.tune, 'Compatibilità', () {
+                                if (!retried && plan?.method != 'Transcode') {
+                                  recover();
+                                }
+                              }),
                           ],
                         ),
                       ],
@@ -1314,5 +2001,166 @@ class _PlaybackPageState extends State<PlaybackPage> {
         ],
       ),
     ),
+  );
+}
+
+class OnlineSubtitlesDialog extends StatefulWidget {
+  final EmbyClient emby;
+  final String item, source;
+  const OnlineSubtitlesDialog({
+    super.key,
+    required this.emby,
+    required this.item,
+    required this.source,
+  });
+  @override
+  State<OnlineSubtitlesDialog> createState() => _OnlineSubtitlesDialogState();
+}
+
+class _OnlineSubtitlesDialogState extends State<OnlineSubtitlesDialog> {
+  static const languages = {
+    'ita': 'Italiano',
+    'eng': 'Inglese',
+    'fra': 'Francese',
+    'deu': 'Tedesco',
+    'spa': 'Spagnolo',
+    'por': 'Portoghese',
+    'jpn': 'Giapponese',
+    'kor': 'Coreano',
+    'zho': 'Cinese',
+    'ara': 'Arabo',
+  };
+  String language = 'ita', message = '';
+  bool busy = false;
+  List<RemoteSubtitle> results = [];
+
+  Future<void> search() async {
+    setState(() {
+      busy = true;
+      message = '';
+      results = [];
+    });
+    try {
+      final found = await widget.emby.searchSubtitles(
+        widget.item,
+        widget.source,
+        language,
+      );
+      if (mounted) {
+        setState(() {
+          results = found;
+          if (found.isEmpty) message = 'Nessun sottotitolo trovato.';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => message =
+              'Ricerca non riuscita. Verifica provider e permessi Emby. $e',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> download(RemoteSubtitle subtitle) async {
+    setState(() {
+      busy = true;
+      message = '';
+    });
+    try {
+      final uri = await widget.emby.downloadSubtitle(
+        widget.item,
+        widget.source,
+        subtitle,
+      );
+      if (mounted) Navigator.pop(context, uri);
+    } catch (e) {
+      if (mounted) setState(() => message = e.toString());
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Sottotitoli online'),
+    content: SizedBox(
+      width: 460,
+      height: 380,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'La ricerca usa i provider Emby. Il download aggiunge il sottotitolo alla libreria del server.',
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: DropdownButton<String>(
+                  value: language,
+                  autofocus: true,
+                  isExpanded: true,
+                  items: [
+                    for (final entry in languages.entries)
+                      DropdownMenuItem(
+                        value: entry.key,
+                        child: Text(entry.value),
+                      ),
+                  ],
+                  onChanged: busy
+                      ? null
+                      : (value) {
+                          if (value != null) {
+                            setState(() {
+                              language = value;
+                              results = [];
+                              message = '';
+                            });
+                          }
+                        },
+                ),
+              ),
+              TextButton(
+                onPressed: busy ? null : search,
+                child: const Text('Cerca'),
+              ),
+            ],
+          ),
+          if (busy) const LinearProgressIndicator(),
+          if (message.isNotEmpty) Text(message),
+          Expanded(
+            child: ListView(
+              children: [
+                for (final result in results)
+                  FocusTile(
+                    onTap: busy ? () {} : () => download(result),
+                    child: ListTile(
+                      title: Text(
+                        result.name.isEmpty ? result.language : result.name,
+                      ),
+                      subtitle: Text(
+                        [
+                          result.provider,
+                          if (result.exact) 'Corrispondenza esatta',
+                          if (result.hearingImpaired) 'SDH',
+                        ].where((s) => s.isNotEmpty).join(' · '),
+                      ),
+                      trailing: const Icon(Icons.download),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Chiudi'),
+      ),
+    ],
   );
 }

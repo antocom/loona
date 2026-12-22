@@ -4,30 +4,20 @@ import Foundation
 
 @MainActor
 final class SeriesThemePlayer: ObservableObject {
-    private var player: AVPlayer?
-    private var endObserver: NSObjectProtocol?
+    private var player: AVAudioPlayer?
     private var generation = UUID()
 
     func start(seriesID: String, service: EmbyService, volume: Double) async {
         stop()
         let current = UUID()
         generation = current
-        guard let asset = try? await service.seriesThemeAsset(seriesID),
-              !Task.isCancelled, generation == current else { return }
-
-        let item = AVPlayerItem(asset: asset)
-        let next = AVPlayer(playerItem: item)
+        guard let data = try? await service.seriesThemeData(seriesID),
+              !Task.isCancelled, generation == current,
+              let next = try? AVAudioPlayer(data: data) else { return }
         next.volume = Float(min(1, max(0, volume)))
+        next.numberOfLoops = -1
+        next.prepareToPlay()
         player = next
-        endObserver = NotificationCenter.default.addObserver(
-            forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
-        ) { [weak self, weak next] _ in
-            Task { @MainActor in
-                guard let self, let next, self.player === next else { return }
-                await next.seek(to: .zero)
-                if self.player === next { next.play() }
-            }
-        }
         next.play()
     }
 
@@ -37,9 +27,7 @@ final class SeriesThemePlayer: ObservableObject {
 
     func stop() {
         generation = UUID()
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
-        endObserver = nil
-        player?.pause()
+        player?.stop()
         player = nil
     }
 }

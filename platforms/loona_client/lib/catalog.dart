@@ -82,6 +82,36 @@ class LoonaItem {
   );
 }
 
+class RemoteSubtitle {
+  final String id, name, provider, language;
+  final bool exact, hearingImpaired;
+  const RemoteSubtitle(
+    this.id,
+    this.name,
+    this.provider,
+    this.language,
+    this.exact,
+    this.hearingImpaired,
+  );
+  factory RemoteSubtitle.fromJson(Map<String, dynamic> data) => RemoteSubtitle(
+    text(data['Id']),
+    text(data['Name']),
+    text(data['ProviderName']),
+    text(data['Language']),
+    data['IsHashMatch'] == true,
+    data['IsHearingImpaired'] == true,
+  );
+}
+
+class EmbyHttpError implements Exception {
+  final int status;
+  const EmbyHttpError(this.status);
+  @override
+  String toString() => status == 401
+      ? 'La sessione Emby è scaduta. Accedi nuovamente.'
+      : 'Emby ha risposto con errore $status.';
+}
+
 class PlaybackPlan {
   final Uri url;
   final String method;
@@ -93,6 +123,7 @@ class EmbyClient {
   final http.Client httpClient;
   EmbyClient({http.Client? client}) : httpClient = client ?? http.Client();
   Uri? base;
+  String tvVideoCodecs = 'h264', tvAudioCodecs = 'aac';
   String token = '', userId = '';
   final String deviceId = 'loona-cross-platform';
 
@@ -107,7 +138,7 @@ class EmbyClient {
 
   Map<String, String> get headers => {
     'X-Emby-Authorization':
-        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.6.0"',
+        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.6.1"',
     if (token.isNotEmpty) 'X-Emby-Token': token,
   };
 
@@ -119,7 +150,7 @@ class EmbyClient {
         .get(endpoint(path, query), headers: headers)
         .timeout(const Duration(seconds: 30));
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw Exception('Emby ha risposto con errore ${response.statusCode}.');
+      throw EmbyHttpError(response.statusCode);
     }
     return object(jsonDecode(response.body));
   }
@@ -137,7 +168,7 @@ class EmbyClient {
         )
         .timeout(const Duration(seconds: 45));
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw Exception('Emby ha risposto con errore ${response.statusCode}.');
+      throw EmbyHttpError(response.statusCode);
     }
     return response.body.isEmpty ? {} : object(jsonDecode(response.body));
   }
@@ -170,6 +201,28 @@ class EmbyClient {
       disconnect();
       rethrow;
     }
+  }
+
+  Map<String, String>? get session =>
+      base == null || token.isEmpty || userId.isEmpty
+      ? null
+      : {'base': base.toString(), 'token': token, 'userId': userId};
+
+  bool restore(Map<String, dynamic> session) {
+    final uri = Uri.tryParse(text(session['base']));
+    final savedToken = text(session['token']),
+        savedUser = text(session['userId']);
+    if (uri == null ||
+        !['http', 'https'].contains(uri.scheme) ||
+        uri.host.isEmpty ||
+        savedToken.isEmpty ||
+        savedUser.isEmpty) {
+      return false;
+    }
+    base = uri;
+    token = savedToken;
+    userId = savedUser;
+    return true;
   }
 
   void disconnect() {
@@ -223,21 +276,132 @@ class EmbyClient {
     );
   }
 
+  Future<List<RemoteSubtitle>> searchSubtitles(
+    String item,
+    String source,
+    String language,
+  ) async {
+    final response = await httpClient
+        .get(
+          endpoint('Items/$item/RemoteSearch/Subtitles/$language', {
+            'MediaSourceId': source,
+          }),
+          headers: headers,
+        )
+        .timeout(const Duration(seconds: 45));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw EmbyHttpError(response.statusCode);
+    }
+    return array(jsonDecode(response.body))
+        .map((e) => RemoteSubtitle.fromJson(object(e)))
+        .where((e) => e.id.isNotEmpty)
+        .toList();
+  }
+
+  Future<Map<int, String>> subtitleIndexes(String item, String source) async {
+    final info = await post(
+      'Items/$item/PlaybackInfo',
+      {'UserId': userId, 'IsPlayback': false},
+      {'UserId': userId},
+    );
+    final media = array(
+      info['MediaSources'],
+    ).map(object).where((m) => text(m['Id']) == source).firstOrNull;
+    final streams = array(media?['MediaStreams']).map(object);
+    return {
+      for (final stream in streams)
+        if (stream['Type'] == 'Subtitle' &&
+            stream['IsExternal'] == true &&
+            stream['IsTextSubtitleStream'] != false &&
+            stream['Index'] is num)
+          (stream['Index'] as num).toInt(): text(
+            stream['Language'],
+          ).toLowerCase(),
+    };
+  }
+
+  Future<Uri> downloadSubtitle(
+    String item,
+    String source,
+    RemoteSubtitle subtitle,
+  ) async {
+    Map<int, String> before = {};
+    try {
+      before = await subtitleIndexes(item, source);
+    } catch (_) {}
+    final root = endpoint('Items/$item/RemoteSearch/Subtitles');
+    final url = root.replace(pathSegments: [...root.pathSegments, subtitle.id]);
+    final response = await httpClient
+        .post(url, headers: headers)
+        .timeout(const Duration(seconds: 60));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw EmbyHttpError(response.statusCode);
+    }
+    for (int attempt = 0; attempt < 4; attempt++) {
+      Map<int, String> indexes = {};
+      try {
+        indexes = await subtitleIndexes(item, source);
+      } catch (_) {}
+      final language = subtitle.language.toLowerCase();
+      final fresh = indexes.keys.where((i) => !before.containsKey(i)).toList();
+      final index =
+          fresh
+              .where((i) => language.isEmpty || indexes[i] == language)
+              .firstOrNull ??
+          fresh.firstOrNull ??
+          (attempt == 3 && language.isNotEmpty
+              ? indexes.keys.where((i) => indexes[i] == language).firstOrNull
+              : null);
+      if (index != null) {
+        return endpoint('Videos/$item/$source/Subtitles/$index/Stream.vtt', {
+          'api_key': token,
+        });
+      }
+      if (attempt < 3) await Future<void>.delayed(const Duration(seconds: 1));
+    }
+    throw Exception(
+      'Sottotitolo scaricato su Emby ma non ancora disponibile. Riprova.',
+    );
+  }
+
+  Future<Uri?> seriesTheme(String id) async {
+    final result = await get('Items/$id/ThemeSongs', {
+      'UserId': userId,
+      'Limit': '1',
+    });
+    final songs = array(result['Items']);
+    if (songs.isEmpty) return null;
+    final song = text(object(songs.first)['Id']);
+    if (song.isEmpty) return null;
+    return endpoint('Audio/$song/stream', {
+      'Static': 'true',
+      'MediaSourceId': song,
+    });
+  }
+
   Future<PlaybackPlan> playback(
     LoonaItem item, {
     bool transcode = false,
+    bool television = false,
   }) async {
     // Let the server preserve the original streams whenever the player can decode them.
+    final bitrate = transcode
+        ? (television ? 40000000 : 80000000)
+        : (television ? 80000000 : 1000000000);
     final profile = {
       'Name': 'Loona',
-      'MaxStreamingBitrate': 1000000000,
-      'MaxStaticBitrate': 1000000000,
+      'MaxStreamingBitrate': bitrate,
+      'MaxStaticBitrate': bitrate,
       'DirectPlayProfiles': [
         {
           'Type': 'Video',
           'Container': 'mp4,m4v,mov,mkv,webm,ts,m2ts,avi',
-          'VideoCodec': 'h264,hevc,av1,vp9,vp8,mpeg2video,mpeg4',
-          'AudioCodec': 'aac,ac3,eac3,dts,flac,alac,mp3,opus,truehd,pcm_s16le',
+          'VideoCodec': television
+              ? tvVideoCodecs
+              : 'h264,hevc,av1,vp9,vp8,mpeg2video,mpeg4',
+          'AudioCodec': television
+              ? tvAudioCodecs
+              : 'aac,ac3,eac3,dts,flac,alac,mp3,opus,truehd,pcm_s16le',
         },
       ],
       'TranscodingProfiles': [
@@ -247,7 +411,12 @@ class EmbyClient {
           'Protocol': 'hls',
           'Context': 'Streaming',
           'VideoCodec': 'h264',
-          'AudioCodec': 'aac',
+          'AudioCodec': television
+              ? tvAudioCodecs
+                    .split(',')
+                    .where((c) => ['eac3', 'ac3', 'aac'].contains(c))
+                    .join(',')
+              : 'eac3,ac3,aac',
           'MaxAudioChannels': '8',
         },
       ],
@@ -264,7 +433,7 @@ class EmbyClient {
         'EnableDirectPlay': !transcode,
         'EnableDirectStream': !transcode,
         'EnableTranscoding': true,
-        'MaxStreamingBitrate': 1000000000,
+        'MaxStreamingBitrate': bitrate,
         'DeviceProfile': profile,
       },
       {'UserId': userId},
@@ -300,8 +469,11 @@ class EmbyClient {
       method = 'DirectPlay';
     } else {
       final direct = !transcode && source['SupportsDirectStream'] == true
-          ? text(source['DirectStreamUrl']) : '';
-      final provided = direct.isNotEmpty ? direct : text(source['TranscodingUrl']);
+          ? text(source['DirectStreamUrl'])
+          : '';
+      final provided = direct.isNotEmpty
+          ? direct
+          : text(source['TranscodingUrl']);
       if (provided.isEmpty) {
         throw Exception('Emby non ha fornito uno stream compatibile.');
       }

@@ -62,6 +62,8 @@ struct PlayerScreen: View {
     @State private var scrubbing = false
     @State private var scrubTime = 0.0
     @State private var volumeEditing = false
+    @State private var subtitleSearchVisible = false
+    @State private var subtitleSyncVisible = false
 
     private func reveal() {
         controlsVisible = true
@@ -80,6 +82,9 @@ struct PlayerScreen: View {
             Color.black
             VideoSurface(player: store.player)
                 .onTapGesture { reveal() }
+
+            SubtitleOverlay(store: store, controlsVisible: controlsVisible)
+                .allowsHitTesting(false)
 
             if store.playbackPhase == .loading {
                 VStack(spacing: 12) {
@@ -120,6 +125,29 @@ struct PlayerScreen: View {
                 VStack { HStack { PlayerIcon(symbol: "chevron.left", label: "Torna alla libreria", action: close); Spacer() }; Spacer() }
                     .padding(.leading, 80).padding(.top, 16)
             }
+            if let error = store.subtitleError {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Text(error)
+                        Button("Chiudi") { store.subtitleError = nil }
+                    }.padding(12).background(LoonaStyle.panel, in: Capsule())
+                }.padding(.bottom, 160)
+            }
+            if subtitleSyncVisible {
+                SubtitleSyncPanel(store: store) {
+                    subtitleSyncVisible = false
+                    reveal()
+                }
+                .padding(24)
+            }
+            if subtitleSearchVisible {
+                SubtitleSearchPanel(store: store) {
+                    subtitleSearchVisible = false
+                    reveal()
+                }
+                .padding(24)
+            }
         }
         .background(.black)
         .onContinuousHover { phase in
@@ -129,7 +157,7 @@ struct PlayerScreen: View {
         .onExitCommand(perform: close)
         .task(id: activity) {
             do { try await Task.sleep(nanoseconds: 3_500_000_000) } catch { return }
-            if store.playbackPhase == .playing && !scrubbing && !volumeEditing { controlsVisible = false }
+            if store.playbackPhase == .playing && !scrubbing && !volumeEditing && !subtitleSearchVisible && !subtitleSyncVisible { controlsVisible = false }
         }
         .task(id: "\(store.playbackAttempt)|\(store.playbackPhase)") {
             guard store.playbackPhase == .loading else { return }
@@ -200,49 +228,59 @@ struct PlayerScreen: View {
                 Slider(value: Binding(get: { store.muted ? 0 : store.volume }, set: { store.setVolume($0) }),
                        in: 0...1, onEditingChanged: { volumeEditing = $0; reveal() })
                     .frame(width: 80).tint(LoonaStyle.accent).accessibilityLabel("Volume")
-                if store.audioTracks.count > 1 {
-                    Menu {
-                        ForEach(store.audioTracks) { track in
-                            Button {
-                                store.selectAudio(track.id)
-                                reveal()
-                            } label: {
-                                if store.audioSelection == track.id { Label(track.name, systemImage: "checkmark") }
-                                else { Text(track.name) }
-                            }
+                Menu {
+                    if store.audioTracks.isEmpty { Text("Nessuna traccia audio disponibile") }
+                    ForEach(store.audioTracks) { track in
+                        Button {
+                            store.selectAudio(track.id)
+                            reveal()
+                        } label: {
+                            if store.audioSelection == track.id { Label(track.name, systemImage: "checkmark") }
+                            else { Text(track.name) }
                         }
+                    }
+                } label: {
+                    Label("Audio", systemImage: "waveform")
+                        .padding(.horizontal, 12).frame(height: 38)
+                        .background(.white.opacity(0.10), in: Capsule())
+                }.menuStyle(.borderlessButton).fixedSize()
+                Menu {
+                    Button {
+                        store.selectSubtitle(nil)
+                        reveal()
                     } label: {
-                        Image(systemName: "waveform").font(.system(size: 17, weight: .semibold))
-                            .frame(width: 38, height: 38)
-                            .background(.white.opacity(0.10), in: Circle())
-                    }.menuStyle(.borderlessButton).fixedSize().help("Traccia audio")
-                }
-                if !store.subtitleTracks.isEmpty {
-                    Menu {
-                        if store.canDisableSubtitles {
-                            Button {
-                                store.selectSubtitle(nil)
-                                reveal()
-                            } label: {
-                                if store.subtitleSelection == nil { Label("Disattivati", systemImage: "checkmark") }
-                                else { Text("Disattivati") }
-                            }
+                        if store.subtitleSelection == nil && store.externalSubtitleName == nil {
+                            Label("Disattivati", systemImage: "checkmark")
+                        } else { Text("Disattivati") }
+                    }
+                    ForEach(store.subtitleTracks) { track in
+                        Button {
+                            store.selectSubtitle(track.id)
+                            reveal()
+                        } label: {
+                            if store.subtitleSelection == track.id && store.externalSubtitleName == nil {
+                                Label(track.name, systemImage: "checkmark")
+                            } else { Text(track.name) }
                         }
-                        ForEach(store.subtitleTracks) { track in
-                            Button {
-                                store.selectSubtitle(track.id)
-                                reveal()
-                            } label: {
-                                if store.subtitleSelection == track.id { Label(track.name, systemImage: "checkmark") }
-                                else { Text(track.name) }
-                            }
+                    }
+                    if let name = store.externalSubtitleName { Label(name, systemImage: "checkmark") }
+                    Divider()
+                    Button("Sincronizza sottotitoli…") {
+                        subtitleSyncVisible = true
+                        reveal()
+                    }
+                    if store.playbackSourceID != nil {
+                        Divider()
+                        Button("Cerca sottotitoli online…") {
+                            subtitleSearchVisible = true
+                            reveal()
                         }
-                    } label: {
-                        Image(systemName: "captions.bubble").font(.system(size: 17, weight: .semibold))
-                            .frame(width: 38, height: 38)
-                            .background(.white.opacity(0.10), in: Circle())
-                    }.menuStyle(.borderlessButton).fixedSize().help("Sottotitoli")
-                }
+                    }
+                } label: {
+                    Label("Sottotitoli", systemImage: "captions.bubble")
+                        .padding(.horizontal, 12).frame(height: 38)
+                        .background(.white.opacity(0.10), in: Capsule())
+                }.menuStyle(.borderlessButton).fixedSize()
                 PlayerIcon(symbol: "arrow.up.left.and.arrow.down.right", label: "Schermo intero") {
                     NSApp.keyWindow?.toggleFullScreen(nil)
                     reveal()
@@ -253,5 +291,163 @@ struct PlayerScreen: View {
         }
         .padding(.horizontal, 24).padding(.top, 30).padding(.bottom, 20)
         .background(LinearGradient(colors: [.clear, .black.opacity(0.88)], startPoint: .top, endPoint: .bottom))
+    }
+}
+
+private struct SubtitleOverlay: View {
+    @ObservedObject var store: AppStore
+    let controlsVisible: Bool
+
+    var body: some View {
+        if store.hasSubtitleOverlay {
+          TimelineView(.animation(minimumInterval: 1.0 / 60, paused: store.playbackPhase != .playing)) { _ in
+            let time = store.player?.currentTime().seconds ?? store.playbackTime
+            if time.isFinite, let text = store.subtitleText(at: time) {
+                VStack {
+                    Spacer()
+                    Text(text)
+                        .font(.system(size: 24, weight: .semibold))
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 6))
+                }
+                .padding(.horizontal, 40).padding(.bottom, controlsVisible ? 145 : 36)
+            }
+          }
+        }
+    }
+}
+
+private struct SubtitleSyncPanel: View {
+    @ObservedObject var store: AppStore
+    let close: () -> Void
+    @State private var entry = ""
+
+    private func update(_ value: Int) {
+        store.setSubtitleDelay(value)
+        entry = String(store.subtitleDelay)
+    }
+
+    var body: some View {
+        VStack(spacing: 18) {
+            HStack {
+                Text("Sincronizza sottotitoli").font(.title2.bold())
+                Spacer()
+                Button("Chiudi", action: close)
+            }
+            Text("Valori positivi ritardano i sottotitoli, negativi li anticipano.")
+                .font(.callout).foregroundStyle(.secondary)
+            if let selection = store.subtitleSelection,
+               let track = store.subtitleTracks.first(where: { $0.id == selection }),
+               track.serverIndex != nil && !track.textSubtitle {
+                Text("I sottotitoli impressi nel video non possono essere sincronizzati. Se disponibile, scegli una traccia di testo.")
+                    .font(.callout).foregroundStyle(.orange)
+            }
+            HStack {
+                Button("− 10 ms") { update(store.subtitleDelay - 10) }
+                Text("\(store.subtitleDelay) ms").monospacedDigit().font(.title3.bold())
+                    .frame(minWidth: 105)
+                Button("+ 10 ms") { update(store.subtitleDelay + 10) }
+            }
+            HStack {
+                TextField("Millisecondi", text: $entry)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 105)
+                    .onSubmit { if let value = Int(entry) { update(value) } }
+                Button("Applica") { if let value = Int(entry) { update(value) } }
+                Button("Azzera") { update(0) }
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: 440)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+        .onAppear { entry = String(store.subtitleDelay) }
+    }
+}
+
+private struct SubtitleSearchPanel: View {
+    @ObservedObject var store: AppStore
+    let close: () -> Void
+    @State private var language = "ita"
+    @State private var results: [RemoteSubtitle] = []
+    @State private var busy = false
+    @State private var searched = false
+    @State private var message = ""
+
+    var body: some View {
+        VStack {
+            HStack {
+                Spacer()
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack {
+                        Text("Sottotitoli online").font(.title2.bold())
+                        Spacer()
+                        Button("Chiudi", action: close)
+                    }
+                    Text("La ricerca usa i provider configurati su Emby. Il download aggiunge il sottotitolo alla libreria del server.")
+                        .font(.callout).foregroundStyle(LoonaStyle.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Picker("Lingua", selection: $language) {
+                            ForEach(subtitleLanguages) { entry in
+                                Text(entry.name).tag(entry.code)
+                            }
+                        }
+                        Button("Cerca") { Task { await search() } }.disabled(busy)
+                    }
+                    if busy { ProgressView() }
+                    if !message.isEmpty { Text(message).foregroundStyle(LoonaStyle.muted) }
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(results) { result in
+                                Button {
+                                    Task { await download(result) }
+                                } label: {
+                                    HStack {
+                                        VStack(alignment: .leading) {
+                                            Text(result.title)
+                                            Text([result.ProviderName, result.IsHashMatch == true ? "Corrispondenza esatta" : nil,
+                                                  result.IsHearingImpaired == true ? "SDH" : nil].compactMap { $0 }.joined(separator: " · "))
+                                                .font(.caption).foregroundStyle(LoonaStyle.muted)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "arrow.down.circle")
+                                    }
+                                }.buttonStyle(LoonaActionStyle()).disabled(busy)
+                            }
+                        }
+                    }.frame(maxHeight: 280)
+                }
+                .padding(22).frame(width: 440)
+                .background(LoonaStyle.panel, in: RoundedRectangle(cornerRadius: 18))
+                Spacer()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.black.opacity(0.55))
+        .buttonStyle(LoonaActionStyle())
+    }
+
+    private func search() async {
+        guard let item = store.playingItem, let source = store.playbackSourceID else { return }
+        busy = true
+        defer { busy = false }
+        message = ""
+        results = []
+        do {
+            results = try await store.emby.searchSubtitles(itemID: item.id, sourceID: source, language: language)
+            searched = true
+            if results.isEmpty { message = "Nessun sottotitolo trovato per questa lingua." }
+        } catch { message = error.localizedDescription }
+    }
+
+    private func download(_ result: RemoteSubtitle) async {
+        busy = true
+        defer { busy = false }
+        do {
+            try await store.useDownloadedSubtitle(result)
+            close()
+        } catch { message = error.localizedDescription }
     }
 }

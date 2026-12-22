@@ -9,6 +9,8 @@ enum PlaybackPhase: Equatable {
 struct PlayerTrack: Identifiable {
     let id: Int
     let name: String
+    var serverIndex: Int? = nil
+    var textSubtitle = false
 }
 
 @MainActor
@@ -34,8 +36,31 @@ final class AppStore: ObservableObject {
     @Published private(set) var audioSelection: Int?
     @Published private(set) var subtitleSelection: Int?
     @Published private(set) var canDisableSubtitles = false
+    @Published private(set) var externalSubtitleName: String?
+    @Published private var externalCues: [SubtitleCue] = []
+    @Published private(set) var subtitleDelay = SubtitleTiming.clamp(UserDefaults.standard.integer(forKey: "subtitleDelayMs"))
+    @Published private var nativeSubtitleEvents: [(time: Double, text: String)] = []
+    private var subtitleOutput: SubtitleOutput?
+    @Published var subtitleError: String?
+    private var subtitleRequest = UUID()
+    var playbackSourceID: String? { stream?.sourceID }
+    var hasSubtitleOverlay: Bool {
+        !externalCues.isEmpty || (subtitleGroup != nil && subtitleSelection != nil)
+    }
+
+    func subtitleText(at videoTime: Double) -> String? {
+        let time = SubtitleTiming.sourceTime(videoTime: videoTime, delay: subtitleDelay)
+        if !externalCues.isEmpty {
+            return SubtitleTiming.cue(at: time, in: externalCues)?.text
+        }
+        guard subtitleSelection != nil, let event = nativeSubtitleEvents.last(where: { $0.time <= time }),
+              !event.text.isEmpty else { return nil }
+        return event.text
+    }
     let emby = EmbyService()
     private var stream: EmbyService.Stream?
+    private var selectedServerAudio: Int?
+    private var selectedServerSubtitle: Int?
     private var observer: Any?
     private var endObserver: NSObjectProtocol?
     private var failureObserver: NSObjectProtocol?
@@ -46,6 +71,7 @@ final class AppStore: ObservableObject {
     private var itemObservation: NSKeyValueObservation?
     private var rateObservation: NSKeyValueObservation?
     private var lastReport: Double = -10
+    private var lastLocalSave: Double = -10
     private var generation = UUID()
     private let storage: URL
 
@@ -105,13 +131,36 @@ final class AppStore: ObservableObject {
         selected = nil
     }
 
+    private var didRestoreSession = false
+
+    func restoreSession() async {
+        guard !didRestoreSession else { return }
+        didRestoreSession = true
+        guard let session = SessionStore.load() else { return }
+        emby.restore(session)
+        connected = true
+        await refresh()
+    }
+
     func connect(address: String, username: String, password: String) async -> Bool {
         busy = true
         defer { busy = false }
         do {
             try await emby.login(address: address, username: username, password: password)
-            remote = try await emby.items()
+            if let session = emby.rememberedSession, !SessionStore.save(session) {
+                notice = "Impossibile ricordare la sessione su questo dispositivo."
+            }
             connected = true
+            do { remote = try await emby.items() }
+            catch ClientError.sessionExpired {
+                SessionStore.clear()
+                emby.disconnect()
+                connected = false
+                self.error = ClientError.sessionExpired.localizedDescription
+                return false
+            } catch {
+                notice = "Server temporaneamente non disponibile. Riprova ad aggiornare."
+            }
             return true
         } catch {
             emby.disconnect()
@@ -126,12 +175,20 @@ final class AppStore: ObservableObject {
         guard connected else { return }
         busy = true
         defer { busy = false }
-        do { remote = try await emby.items() } catch { self.error = error.localizedDescription }
+        do { remote = try await emby.items() }
+        catch ClientError.sessionExpired {
+            SessionStore.clear()
+            emby.disconnect()
+            connected = false
+            remote = []
+            self.error = ClientError.sessionExpired.localizedDescription
+        } catch { self.error = error.localizedDescription }
     }
 
     func disconnect() async {
         if playingItem?.isRemote == true { stop() }
         await emby.logout()
+        SessionStore.clear()
         connected = false
         remote = []
         if selected?.isRemote == true { selected = nil }
@@ -167,9 +224,12 @@ final class AppStore: ObservableObject {
         } catch { self.error = error.localizedDescription }
     }
 
-    func play(_ item: MediaItem, forceTranscode: Bool = false) async {
+    func play(_ item: MediaItem, forceTranscode: Bool = false,
+              audioIndex: Int? = nil, subtitleIndex: Int? = nil) async {
         guard !Task.isCancelled else { return }
         stop()
+        selectedServerAudio = audioIndex
+        selectedServerSubtitle = subtitleIndex
         let current = UUID()
         generation = current
         playbackAttempt = current
@@ -185,22 +245,34 @@ final class AppStore: ObservableObject {
                 }
                 asset = AVURLAsset(url: URL(fileURLWithPath: path))
             } else {
-                let result = try await emby.stream(item, forceTranscode: forceTranscode)
+                let result = try await emby.stream(item, forceTranscode: forceTranscode,
+                                                   audioIndex: audioIndex, subtitleIndex: subtitleIndex)
                 remoteStream = result
                 asset = result.asset
             }
             guard generation == current, !Task.isCancelled else { return }
             stream = remoteStream
             let playerItem = AVPlayerItem(asset: asset)
+            if item.isRemote { playerItem.preferredForwardBufferDuration = 15 }
             playerItem.preferredPeakBitRate = 0
             playerItem.preferredMaximumResolution = .zero
+            let output = SubtitleOutput { [weak self] time, text in
+                guard let self, self.generation == current else { return }
+                self.nativeSubtitleEvents.removeAll { $0.time == time }
+                self.nativeSubtitleEvents.append((time, text))
+                self.nativeSubtitleEvents.sort { $0.time < $1.time }
+            }
+            subtitleOutput = output
+            playerItem.add(output.output)
             let next = AVPlayer(playerItem: playerItem)
+            next.automaticallyWaitsToMinimizeStalling = true
             next.allowsExternalPlayback = true
             next.volume = Float(volume)
             next.isMuted = muted
             player = next
             Task { await loadTracks(asset: asset, item: playerItem, generation: current) }
             lastReport = -10
+            lastLocalSave = -10
             playbackDuration = Double(item.ticks ?? 0) / 10_000_000
             if let ticks = item.position, ticks > 0, !item.watched {
                 pendingResume = Double(ticks) / 10_000_000
@@ -279,7 +351,8 @@ final class AppStore: ObservableObject {
             playbackPhase = .loading
             Task {
                 guard generation == current else { return }
-                await play(item, forceTranscode: true)
+                await play(item, forceTranscode: true, audioIndex: selectedServerAudio,
+                           subtitleIndex: selectedServerSubtitle)
             }
         } else {
             playbackError = message
@@ -289,6 +362,28 @@ final class AppStore: ObservableObject {
     }
 
     private func loadTracks(asset: AVAsset, item: AVPlayerItem, generation current: UUID) async {
+        if let tracks = stream?.tracks, !tracks.isEmpty {
+            func entries(_ type: String) -> [PlayerTrack] {
+                tracks.filter { $0.type == type }.compactMap { track in
+                    guard let index = track.Index else { return nil }
+                    let name = track.name.isEmpty ? "\(type) \(index + 1)" : track.name
+                    return PlayerTrack(id: index, name: name, serverIndex: index, textSubtitle: track.isText)
+                }
+            }
+            audioTracks = entries("Audio")
+            subtitleTracks = entries("Subtitle")
+            audioSelection = selectedServerAudio ?? tracks.first { $0.type == "Audio" && $0.IsDefault == true }?.Index
+            subtitleSelection = selectedServerSubtitle == -1 ? nil : selectedServerSubtitle
+            selectedServerAudio = audioSelection
+            selectedServerSubtitle = selectedServerSubtitle ?? -1
+            canDisableSubtitles = true
+            if let group = try? await asset.loadMediaSelectionGroup(for: .legible),
+               generation == current, group.allowsEmptySelection {
+                subtitleGroup = group
+                item.select(nil, in: group)
+            }
+            return
+        }
         let audio = try? await asset.loadMediaSelectionGroup(for: .audible)
         let subtitles = try? await asset.loadMediaSelectionGroup(for: .legible)
         guard generation == current else { return }
@@ -305,13 +400,92 @@ final class AppStore: ObservableObject {
         }
     }
 
+    private func restartWithTracks(audio: Int?, subtitle: Int?, preserveText: Bool = false) {
+        guard var item = playingItem, item.isRemote else { return }
+        if playbackTime > 0 {
+            item.position = Int64(playbackTime * 10_000_000)
+            item.watched = false
+        }
+        let wasPaused = playbackPhase == .paused
+        let cues = externalCues, name = externalSubtitleName, selection = subtitleSelection
+        Task {
+            await play(item, audioIndex: audio, subtitleIndex: subtitle)
+            if preserveText && !cues.isEmpty {
+                externalCues = cues
+                externalSubtitleName = name
+                subtitleSelection = selection
+            }
+            if wasPaused { player?.pause(); playbackPhase = .paused }
+        }
+    }
+
+    func useDownloadedSubtitle(_ subtitle: RemoteSubtitle) async throws {
+        guard let item = playingItem, item.isRemote, let sourceID = playbackSourceID else {
+            throw ClientError.message("Il video non è collegato a Emby.")
+        }
+        let current = generation
+        let data = try await emby.downloadSubtitle(itemID: item.id, sourceID: sourceID, subtitle: subtitle)
+        let cues = WebVTT.cues(from: data)
+        guard !cues.isEmpty else { throw ClientError.message("Il formato del sottotitolo non è leggibile.") }
+        guard generation == current else { return }
+        if let group = subtitleGroup, group.allowsEmptySelection {
+            player?.currentItem?.select(nil, in: group)
+        }
+        subtitleSelection = nil
+        externalCues = cues
+        externalSubtitleName = subtitle.title
+        if selectedServerSubtitle != nil && selectedServerSubtitle != -1 {
+            restartWithTracks(audio: selectedServerAudio, subtitle: -1, preserveText: true)
+        }
+    }
+
     func selectAudio(_ index: Int) {
+        if let track = audioTracks.first(where: { $0.id == index }), let serverIndex = track.serverIndex {
+            restartWithTracks(audio: serverIndex, subtitle: selectedServerSubtitle, preserveText: true)
+            return
+        }
         guard let group = audioGroup, group.options.indices.contains(index) else { return }
         player?.currentItem?.select(group.options[index], in: group)
         audioSelection = index
     }
 
     func selectSubtitle(_ index: Int?) {
+        subtitleRequest = UUID()
+        subtitleError = nil
+        externalCues = []
+        nativeSubtitleEvents = []
+        externalSubtitleName = nil
+        if let index, let track = subtitleTracks.first(where: { $0.id == index }), let serverIndex = track.serverIndex {
+            if track.textSubtitle, let item = playingItem, let source = playbackSourceID {
+                let request = subtitleRequest, current = generation
+                Task {
+                    do {
+                        let data = try await emby.subtitleData(itemID: item.id, sourceID: source, index: serverIndex)
+                        let cues = WebVTT.cues(from: data)
+                        guard !cues.isEmpty else { throw ClientError.message("Sottotitolo vuoto o non leggibile.") }
+                        guard generation == current, subtitleRequest == request else { return }
+                        externalCues = cues
+                        subtitleSelection = index
+                        if selectedServerSubtitle != -1 {
+                            restartWithTracks(audio: selectedServerAudio, subtitle: -1, preserveText: true)
+                        }
+                    } catch {
+                        guard generation == current, subtitleRequest == request else { return }
+                        subtitleError = error.localizedDescription
+                    }
+                }
+            } else {
+                restartWithTracks(audio: selectedServerAudio, subtitle: serverIndex)
+            }
+            return
+        }
+        if index == nil && subtitleTracks.contains(where: { $0.serverIndex != nil }) {
+            subtitleSelection = nil
+            if selectedServerSubtitle != -1 {
+                restartWithTracks(audio: selectedServerAudio, subtitle: -1)
+            }
+            return
+        }
         guard let group = subtitleGroup else { return }
         if let index {
             guard group.options.indices.contains(index) else { return }
@@ -334,6 +508,11 @@ final class AppStore: ObservableObject {
         }
     }
 
+    func setSubtitleDelay(_ value: Int) {
+        subtitleDelay = SubtitleTiming.clamp(value)
+        UserDefaults.standard.set(subtitleDelay, forKey: "subtitleDelayMs")
+    }
+
     private func tick(_ seconds: Double) {
         guard seconds.isFinite, let player else { return }
         playbackTime = max(0, seconds)
@@ -346,7 +525,10 @@ final class AppStore: ObservableObject {
                   let i = local.firstIndex(where: { $0.id == item.id }) {
             local[i].position = Int64(max(0, seconds) * 10_000_000)
             if playbackDuration > 0 && seconds / playbackDuration > 0.95 { local[i].watched = true }
-            if Int(seconds) % 10 == 0 { save() }
+            if seconds - lastLocalSave >= 10 || seconds < lastLocalSave {
+                lastLocalSave = seconds
+                save()
+            }
         }
     }
 
@@ -377,6 +559,7 @@ final class AppStore: ObservableObject {
     func seek(to seconds: Double) {
         guard let player, playbackDuration > 0 else { return }
         let target = min(playbackDuration, max(0, seconds))
+        nativeSubtitleEvents = []
         playbackTime = target
         if playbackPhase == .ended { playbackPhase = .paused }
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
@@ -398,6 +581,12 @@ final class AppStore: ObservableObject {
 
     func stop() {
         generation = UUID()
+        subtitleOutput = nil
+        nativeSubtitleEvents = []
+        externalCues = []
+        externalSubtitleName = nil
+        subtitleRequest = UUID()
+        subtitleError = nil
         itemObservation = nil
         rateObservation = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
@@ -435,5 +624,27 @@ final class AppStore: ObservableObject {
         audioSelection = nil
         subtitleSelection = nil
         canDisableSubtitles = false
+    }
+}
+
+// Receive timed text ahead of presentation so the overlay follows the video clock.
+private final class SubtitleOutput: NSObject, AVPlayerItemLegibleOutputPushDelegate, @unchecked Sendable {
+    let output = AVPlayerItemLegibleOutput()
+    private let receive: @MainActor (Double, String) -> Void
+
+    init(receive: @escaping @MainActor (Double, String) -> Void) {
+        self.receive = receive
+        super.init()
+        output.suppressesPlayerRendering = true
+        output.advanceIntervalForDelegateInvocation = 10
+        output.setDelegate(self, queue: .main)
+    }
+
+    func legibleOutput(_ output: AVPlayerItemLegibleOutput, didOutputAttributedStrings strings: [NSAttributedString],
+                       nativeSampleBuffers nativeSamples: [Any], forItemTime itemTime: CMTime) {
+        let time = itemTime.seconds
+        let text = strings.map(\.string).joined(separator: "\n")
+        guard time.isFinite else { return }
+        MainActor.assumeIsolated { receive(time, text) }
     }
 }

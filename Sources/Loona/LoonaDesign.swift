@@ -384,6 +384,7 @@ struct LoonaPreferences: View {
                 Text("Navigazione").tag(0)
                 Text("Riproduzione").tag(1)
                 Text("Dati").tag(2)
+                Text("Aggiornamenti").tag(3)
             }.pickerStyle(.segmented).frame(maxWidth: 560)
             if tab == 0 {
             VStack(alignment: .leading, spacing: 16) {
@@ -404,8 +405,10 @@ struct LoonaPreferences: View {
                     Text("\(Int(themeVolume * 100))%").monospacedDigit()
                 }.disabled(!themeEnabled)
             }
-            } else {
+            } else if tab == 2 {
                 DataSourcesPreferences(chooseFolder: chooseIMDbFolder)
+            } else {
+                ReleaseUpdatePreferences()
             }
         }
         .frame(maxWidth: 800, alignment: .leading)
@@ -438,5 +441,24 @@ struct EpisodeRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
+    }
+}
+
+struct ReleaseUpdatePreferences: View {
+    @ObservedObject private var updates = ReleaseUpdates.shared
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Aggiornamenti").font(.title2.bold()).foregroundStyle(LoonaStyle.text)
+            Text("Loona verifica automaticamente le nuove versioni quando viene aperto.")
+                .foregroundStyle(LoonaStyle.muted)
+            Button("Controlla aggiornamenti") { Task { await updates.check(manual: true) } }
+                .buttonStyle(LoonaActionStyle(primary: true)).disabled(updates.checking)
+            if !updates.status.isEmpty { Text(updates.status).foregroundStyle(LoonaStyle.muted) }
+            if let release = updates.available {
+                Button("Apri versione \(release.version)") {
+                    NotificationCenter.default.post(name: .openLoonaWeb, object: release.page)
+                }.buttonStyle(LoonaActionStyle())
+            }
+        }
     }
 }

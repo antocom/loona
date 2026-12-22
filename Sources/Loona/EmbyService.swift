@@ -35,6 +35,7 @@ final class EmbyService {
         let (data, response) = try await URLSession.shared.data(for: request(url, body: body))
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 401 { throw ClientError.sessionExpired }
             throw ClientError.message("Il server ha risposto con errore \(code).")
         }
         return data
@@ -55,7 +56,21 @@ final class EmbyService {
             let result = try JSONDecoder().decode(LoginResult.self, from: data)
             token = result.AccessToken
             userID = result.User.Id
+        } catch ClientError.sessionExpired {
+            disconnect()
+            throw ClientError.message("Nome utente o password non validi.")
         } catch { disconnect(); throw error }
+    }
+
+    var rememberedSession: RememberedSession? {
+        guard let base, !token.isEmpty, !userID.isEmpty else { return nil }
+        return RememberedSession(base: base, userID: userID, token: token)
+    }
+
+    func restore(_ session: RememberedSession) {
+        base = session.base
+        token = session.token
+        userID = session.userID
     }
 
     func disconnect() { base = nil; token = ""; userID = "" }
@@ -152,7 +167,7 @@ final class EmbyService {
         try await send(endpoint("Items/\(item.logoItemID ?? item.id)/Images/Logo", [URLQueryItem(name: "maxWidth", value: "900")]))
     }
 
-    func seriesThemeAsset(_ seriesID: String) async throws -> AVURLAsset? {
+    func seriesThemeData(_ seriesID: String) async throws -> Data? {
         struct ThemeSongs: Decodable {
             struct Song: Decodable { let Id: String }
             let Items: [Song]
@@ -163,11 +178,10 @@ final class EmbyService {
         ]))
         let songs = try JSONDecoder().decode(ThemeSongs.self, from: data)
         guard let song = songs.Items.first else { return nil }
-        let url = try endpoint("Audio/\(song.Id)/stream", [
+        return try await send(endpoint("Audio/\(song.Id)/stream", [
             URLQueryItem(name: "Static", value: "true"),
             URLQueryItem(name: "MediaSourceId", value: song.Id)
-        ])
-        return AVURLAsset(url: try mediaURL(url), options: ["AVURLAssetHTTPHeaderFieldsKey": ["X-Emby-Token": token]])
+        ]))
     }
 
     struct Stream {
@@ -175,6 +189,7 @@ final class EmbyService {
         let sourceID: String
         let sessionID: String?
         let method: String
+        let tracks: [EmbyMediaTrack]
     }
 
     private func playbackURL(_ value: String) throws -> URL {
@@ -200,11 +215,13 @@ final class EmbyService {
         return result
     }
 
-    func stream(_ item: MediaItem, forceTranscode: Bool = false) async throws -> Stream {
+    func stream(_ item: MediaItem, forceTranscode: Bool = false,
+                audioIndex: Int? = nil, subtitleIndex: Int? = nil) async throws -> Stream {
+        let bitrate = forceTranscode ? 80_000_000 : 1_000_000_000
         let profile: [String: Any] = [
             "Name": "Loona macOS",
-            "MaxStreamingBitrate": 1_000_000_000,
-            "MaxStaticBitrate": 1_000_000_000,
+            "MaxStreamingBitrate": bitrate,
+            "MaxStaticBitrate": bitrate,
             "DirectPlayProfiles": [
                 ["Type": "Video", "Container": "mp4,m4v,mov",
                  "VideoCodec": "h264,hevc", "AudioCodec": "aac,ac3,eac3,mp3,alac"]
@@ -219,11 +236,15 @@ final class EmbyService {
                 ["Format": "vtt", "Method": "Hls"]
             ]
         ]
-        let data = try await send(endpoint("Items/\(item.id)/PlaybackInfo", [URLQueryItem(name: "UserId", value: userID)]),
-                                  body: ["UserId": userID, "IsPlayback": true, "EnableDirectPlay": !forceTranscode,
-                                         "EnableDirectStream": !forceTranscode, "EnableTranscoding": true,
-                                         "MaxStreamingBitrate": 1_000_000_000,
-                                         "DeviceProfile": profile])
+        let selecting = audioIndex != nil || subtitleIndex != nil
+        var body: [String: Any] = [
+            "UserId": userID, "IsPlayback": true, "EnableDirectPlay": !forceTranscode && !selecting,
+            "EnableDirectStream": !forceTranscode, "EnableTranscoding": true,
+            "MaxStreamingBitrate": bitrate, "DeviceProfile": profile
+        ]
+        if let audioIndex { body["AudioStreamIndex"] = audioIndex }
+        body["SubtitleStreamIndex"] = subtitleIndex ?? -1
+        let data = try await send(endpoint("Items/\(item.id)/PlaybackInfo", [URLQueryItem(name: "UserId", value: userID)]), body: body)
         let info = try JSONDecoder().decode(PlaybackInfo.self, from: data)
         let sources = (info.MediaSources ?? []).enumerated().sorted { lhs, rhs in
             func preference(_ source: PlaybackInfo.Source) -> Int {
@@ -248,6 +269,16 @@ final class EmbyService {
             }
             url = try playbackURL(relative)
             method = "Transcode"
+        } else if selecting {
+            if let direct = source.DirectStreamUrl, !direct.isEmpty {
+                url = try playbackURL(direct)
+                method = "DirectStream"
+            } else if let converted = source.TranscodingUrl, !converted.isEmpty {
+                url = try playbackURL(converted)
+                method = "Transcode"
+            } else {
+                throw ClientError.message("Emby non ha restituito uno stream con le tracce selezionate.")
+            }
         } else if source.SupportsDirectPlay == true {
             url = try endpoint("Videos/\(item.id)/stream", [
                 URLQueryItem(name: "Static", value: "true"),
@@ -271,7 +302,60 @@ final class EmbyService {
         } else { throw ClientError.message("Il server non offre uno stream compatibile.") }
         let asset = AVURLAsset(url: try mediaURL(url),
                                options: ["AVURLAssetHTTPHeaderFieldsKey": ["X-Emby-Token": token]])
-        return Stream(asset: asset, sourceID: source.Id, sessionID: info.PlaySessionId, method: method)
+        return Stream(asset: asset, sourceID: source.Id, sessionID: info.PlaySessionId, method: method,
+                      tracks: source.MediaStreams ?? [])
+    }
+
+    func subtitleData(itemID: String, sourceID: String, index: Int) async throws -> Data {
+        try await send(endpoint("Videos/\(itemID)/\(sourceID)/Subtitles/\(index)/Stream.vtt"))
+    }
+
+    func searchSubtitles(itemID: String, sourceID: String, language: String) async throws -> [RemoteSubtitle] {
+        let data = try await send(endpoint("Items/\(itemID)/RemoteSearch/Subtitles/\(language)", [
+            URLQueryItem(name: "MediaSourceId", value: sourceID)
+        ]))
+        return try JSONDecoder().decode([RemoteSubtitle].self, from: data)
+    }
+
+    private func subtitleIndexes(itemID: String, sourceID: String) async throws -> [(Int, String)] {
+        let data = try await send(endpoint("Items/\(itemID)/PlaybackInfo", [
+            URLQueryItem(name: "UserId", value: userID)
+        ]), body: ["UserId": userID, "IsPlayback": false])
+        let root = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let sources = root?["MediaSources"] as? [[String: Any]] ?? []
+        let source = sources.first { $0["Id"] as? String == sourceID }
+        let streams = source?["MediaStreams"] as? [[String: Any]] ?? []
+        return streams.compactMap { stream in
+            guard stream["Type"] as? String == "Subtitle",
+                  stream["IsExternal"] as? Bool == true,
+                  stream["IsTextSubtitleStream"] as? Bool != false,
+                  let index = stream["Index"] as? Int else { return nil }
+            return (index, (stream["Language"] as? String ?? "").lowercased())
+        }
+    }
+
+    func downloadSubtitle(itemID: String, sourceID: String, subtitle: RemoteSubtitle) async throws -> Data {
+        let before = Set((try? await subtitleIndexes(itemID: itemID, sourceID: sourceID))?.map { $0.0 } ?? [])
+        let escaped = subtitle.Id.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) ?? subtitle.Id
+        let root = try endpoint("Items/\(itemID)/RemoteSearch/Subtitles")
+        guard var target = URLComponents(url: root, resolvingAgainstBaseURL: false) else {
+            throw ClientError.message("Indirizzo del sottotitolo non valido.")
+        }
+        target.percentEncodedPath += "/" + escaped
+        guard let downloadURL = target.url else { throw ClientError.message("Indirizzo del sottotitolo non valido.") }
+        _ = try await send(downloadURL, body: [:])
+        for attempt in 0..<4 {
+            let indexes = (try? await subtitleIndexes(itemID: itemID, sourceID: sourceID)) ?? []
+            let language = (subtitle.Language ?? "").lowercased()
+            let chosen = indexes.first { !before.contains($0.0) && (language.isEmpty || $0.1 == language) }
+                ?? indexes.first { !before.contains($0.0) }
+                ?? (attempt == 3 ? indexes.first { !language.isEmpty && $0.1 == language } : nil)
+            if let chosen {
+                return try await send(endpoint("Videos/\(itemID)/\(sourceID)/Subtitles/\(chosen.0)/Stream.vtt"))
+            }
+            if attempt < 3 { try await Task.sleep(nanoseconds: 1_000_000_000) }
+        }
+        throw ClientError.message("Emby ha scaricato il sottotitolo, ma non è ancora disponibile. Aggiorna la libreria e riprova.")
     }
 
     func report(_ event: String, item: MediaItem, stream: Stream, seconds: Double, paused: Bool) async {

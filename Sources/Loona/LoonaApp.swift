@@ -4,11 +4,27 @@ import AVKit
 @main
 struct LoonaApp: App {
     @StateObject private var store = AppStore()
+    @Environment(\.scenePhase) private var scenePhase
     var body: some Scene {
         Window("Loona", id: "main") {
             LibraryView().environmentObject(store)
                 .frame(minWidth: 850, minHeight: 560)
                 .preferredColorScheme(.dark)
+                .task { await store.restoreSession() }
+                .task {
+                    while !Task.isCancelled {
+                        await ReleaseUpdates.shared.check()
+                        try? await Task.sleep(nanoseconds: 21_600_000_000_000)
+                    }
+                }
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active {
+                Task {
+                    await ReleaseUpdates.shared.check()
+                    if store.connected && store.remote.isEmpty && !store.busy { await store.refresh() }
+                }
+            }
         }
         .windowStyle(.hiddenTitleBar)
         .commands {
@@ -79,6 +95,7 @@ enum LibrarySection: String, CaseIterable, Identifiable {
 struct LibraryView: View {
     @EnvironmentObject var store: AppStore
     @StateObject private var themePlayer = SeriesThemePlayer()
+    @ObservedObject private var updates = ReleaseUpdates.shared
     @AppStorage("seriesThemeEnabled") private var themeEnabled = true
     @AppStorage("seriesThemeVolume") private var themeVolume = 0.25
     @AppStorage("navigationLayout") private var layoutRaw = NavigationLayout.top.rawValue
@@ -265,6 +282,21 @@ struct LibraryView: View {
                     .padding(.horizontal, 18).padding(.vertical, 12)
                     .background(LoonaStyle.surface, in: Capsule())
                     .padding(16).allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if updates.shouldShow, let release = updates.available, !showingPlayer {
+                HStack(spacing: 12) {
+                    Image(systemName: "arrow.down.circle.fill").foregroundStyle(LoonaStyle.accent)
+                    Text("Loona \(release.version) disponibile").foregroundStyle(LoonaStyle.text)
+                    Button("Dettagli") { showUtility(.web(release.page)); updates.dismiss() }
+                    Button { updates.dismiss() } label: { Image(systemName: "xmark") }
+                        .help("Chiudi avviso")
+                }
+                .buttonStyle(LoonaActionStyle())
+                .padding(12)
+                .background(LoonaStyle.panel, in: RoundedRectangle(cornerRadius: 16))
+                .padding(16)
             }
         }
         .task(id: store.notice) {
@@ -747,17 +779,26 @@ struct ConnectionView: View {
     @State private var address = ""
     @State private var username = ""
     @State private var password = ""
+    @State private var savedServers = UserDefaults.standard.stringArray(forKey: "loonaSavedServers") ?? []
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Server Emby").font(.title.bold())
             if store.connected {
                 Text("Sei connesso a " + (store.emby.base?.host ?? "Emby"))
                 HStack {
+                    Button("Aggiorna libreria") { Task { await store.refresh(); close() } }
                     Button("Disconnetti", role: .destructive) { Task { await store.disconnect(); close() } }
                     Button("Chiudi") { close() }
                 }
             } else {
                 Text("Accedi con un account autorizzato sul tuo server.").foregroundStyle(.secondary)
+                if !savedServers.isEmpty {
+                    Text("Server già utilizzati").font(.caption).foregroundStyle(LoonaStyle.muted)
+                    ForEach(savedServers, id: \.self) { server in
+                        Button { address = server } label: { Label(server, systemImage: "server.rack") }
+                            .buttonStyle(LoonaActionStyle())
+                    }
+                }
                 TextField("https://server:porta", text: $address)
                 TextField("Nome utente", text: $username)
                 SecureField("Password", text: $password)
@@ -767,6 +808,9 @@ struct ConnectionView: View {
                     Button("Collega") {
                         Task {
                             if await store.connect(address: address, username: username, password: password) {
+                                let server = address.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let recent = [server] + savedServers.filter { $0 != server }
+                                UserDefaults.standard.set(Array(recent.prefix(10)), forKey: "loonaSavedServers")
                                 password = ""
                                 close()
                             }
