@@ -49,6 +49,8 @@ Client indipendente per la propria libreria video e per server Emby con account 
 
 Il supporto ai formati dipende da AVFoundation e dagli stream offerti dal server. Alcuni file, inclusi molti MKV, possono richiedere conversione sul server. La sessione Emby viene ricordata sul dispositivo. Durante la riproduzione è possibile scegliere audio e sottotitoli, cercare sottotitoli online tramite il server e regolarne la sincronizzazione in millisecondi. I sottotitoli impressi nel video non sono regolabili.
 
+Su Android TV e Fire TV la Home include **Continua a guardare** per riprendere film ed episodi interrotti. Le Preferenze permettono di scegliere menu laterale/superiore, attivare i temi musicali e impostare il limite di streaming TV. La scelta della lingua audio e sottotitoli viene ricordata per le riproduzioni successive; per i sottotitoli sono elencate le tracce testuali esposte da Emby. **Prova transcodifica** richiede al server uno stream più compatibile quando il Direct Play scatta. Prestazioni e audio dei temi dipendono anche da server, rete, tracce disponibili e decoder del dispositivo: la verifica sulla Fire TV resta necessaria.
+
 ## Integrazione Radarr e Sonarr
 
 Nelle Preferenze macOS, scheda **Dati**, oppure dal menu cataloghi nella navigazione di Windows, Android e TV, configura indirizzo, chiave API, cartella e profilo qualità. La chiave viene conservata nel portachiavi macOS o nell’archivio sicuro della piattaforma. Nei dettagli di film e serie suggeriti non presenti nella libreria è possibile richiedere l’aggiunta rispettivamente a Radarr o Sonarr e avviare la ricerca automatica. Prima dell’inserimento Loona verifica che il titolo non sia già presente.

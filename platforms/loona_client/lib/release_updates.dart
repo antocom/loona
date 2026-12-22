@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 
-const loonaVersion = '0.6.2';
+const loonaVersion = '0.6.3';
 
 bool isNewerLoonaVersion(String candidate, String current) {
   List<int>? parts(String value) {

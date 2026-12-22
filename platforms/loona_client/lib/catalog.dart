@@ -10,7 +10,7 @@ class LoonaItem {
   final String id, title, type, overview, imdb, logo, backdrop, poster;
   final int year;
   final bool external, watched;
-  final double resume;
+  final double resume, duration;
   final List<String> cast, directors, genres;
   final Map<String, dynamic> raw;
   const LoonaItem({
@@ -26,6 +26,7 @@ class LoonaItem {
     this.external = false,
     this.watched = false,
     this.resume = 0,
+    this.duration = 0,
     this.cast = const [],
     this.directors = const [],
     this.genres = const [],
@@ -52,6 +53,7 @@ class LoonaItem {
       poster: tags.containsKey('Primary') ? text(m['Id']) : '',
       watched: user['Played'] == true,
       resume: ((user['PlaybackPositionTicks'] as num?) ?? 0) / 10000000,
+      duration: ((m['RunTimeTicks'] as num?) ?? 0) / 10000000,
       cast: array(
         m['People'],
       ).map((p) => text(object(p)['Name'])).where((s) => s.isNotEmpty).toList(),
@@ -114,9 +116,27 @@ class EmbyHttpError implements Exception {
 
 class ServerAudioTrack {
   final int index;
-  final String label;
+  final String label, language;
   final bool isDefault;
-  const ServerAudioTrack(this.index, this.label, this.isDefault);
+  const ServerAudioTrack(
+    this.index,
+    this.label,
+    this.isDefault, [
+    this.language = '',
+  ]);
+}
+
+class ServerSubtitleTrack {
+  final int index;
+  final String label, language;
+  final bool isDefault, external;
+  const ServerSubtitleTrack({
+    required this.index,
+    required this.label,
+    required this.language,
+    required this.isDefault,
+    required this.external,
+  });
 }
 
 class PlaybackPlan {
@@ -124,12 +144,14 @@ class PlaybackPlan {
   final String method;
   final String sourceId, sessionId;
   final List<ServerAudioTrack> audioTracks;
+  final List<ServerSubtitleTrack> subtitleTracks;
   const PlaybackPlan(
     this.url,
     this.method,
     this.sourceId,
     this.sessionId, [
     this.audioTracks = const [],
+    this.subtitleTracks = const [],
   ]);
 }
 
@@ -152,7 +174,7 @@ class EmbyClient {
 
   Map<String, String> get headers => {
     'X-Emby-Authorization':
-        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.6.2"',
+        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.6.3"',
     if (token.isNotEmpty) 'X-Emby-Token': token,
   };
 
@@ -251,7 +273,7 @@ class EmbyClient {
       final page = await get('Users/$userId/Items', {
         'Recursive': 'true',
         'IncludeItemTypes': 'Movie,Series,Season,Episode',
-        'Fields': 'Overview,ProviderIds,People,Genres',
+        'Fields': 'Overview,ProviderIds,People,Genres,RunTimeTicks',
         'EnableImages': 'true',
         'EnableImageTypes': 'Primary,Backdrop,Logo',
         'EnableUserData': 'true',
@@ -398,12 +420,15 @@ class EmbyClient {
     bool transcode = false,
     bool television = false,
     int? audioIndex,
+    int? subtitleIndex,
     String? sourceId,
+    int? maxStreamingBitrate,
   }) async {
     // Let the server preserve the original streams whenever the player can decode them.
-    final bitrate = transcode
+    final defaultBitrate = transcode
         ? (television ? 40000000 : 80000000)
-        : (television ? 80000000 : 1000000000);
+        : (television ? 20000000 : 1000000000);
+    final bitrate = maxStreamingBitrate ?? defaultBitrate;
     final profile = {
       'Name': 'Loona',
       'MaxStreamingBitrate': bitrate,
@@ -438,7 +463,14 @@ class EmbyClient {
       ],
       'SubtitleProfiles': [
         {'Format': 'vtt', 'Method': 'External'},
+        {'Format': 'webvtt', 'Method': 'External'},
         {'Format': 'srt', 'Method': 'External'},
+        {'Format': 'subrip', 'Method': 'External'},
+        {'Format': 'ass', 'Method': 'External'},
+        {'Format': 'ssa', 'Method': 'External'},
+        {'Format': 'ttml', 'Method': 'External'},
+        {'Format': 'smi', 'Method': 'External'},
+        {'Format': 'mov_text', 'Method': 'External'},
       ],
     };
     final response = await post(
@@ -447,9 +479,10 @@ class EmbyClient {
         'UserId': userId,
         if (sourceId != null) 'MediaSourceId': sourceId,
         if (audioIndex != null) 'AudioStreamIndex': audioIndex,
+        if (subtitleIndex != null) 'SubtitleStreamIndex': subtitleIndex,
         'IsPlayback': true,
-        'EnableDirectPlay': !transcode && audioIndex == null,
-        'EnableDirectStream': !transcode && audioIndex == null,
+        'EnableDirectPlay': !transcode && audioIndex == null && subtitleIndex == null,
+        'EnableDirectStream': !transcode && audioIndex == null && subtitleIndex == null,
         'EnableTranscoding': true,
         'MaxStreamingBitrate': bitrate,
         'DeviceProfile': profile,
@@ -457,11 +490,14 @@ class EmbyClient {
       {'UserId': userId},
     );
     final sources = array(response['MediaSources']).map(object).toList();
-    int rank(Map<String, dynamic> s) => s['SupportsDirectPlay'] == true
-        ? 2
-        : s['SupportsDirectStream'] == true
-        ? 1
-        : 0;
+    bool withinBitrate(Map<String, dynamic> source) =>
+        ((source['Bitrate'] as num?)?.toInt() ?? 0) <= bitrate;
+    int rank(Map<String, dynamic> source) {
+      if (withinBitrate(source) && source['SupportsDirectPlay'] == true) return 3;
+      if (withinBitrate(source) && source['SupportsDirectStream'] == true) return 2;
+      if (text(source['TranscodingUrl']).isNotEmpty) return 1;
+      return 0;
+    }
     sources.sort((a, b) {
       final order = rank(b).compareTo(rank(a));
       return order != 0
@@ -483,7 +519,7 @@ class EmbyClient {
     final session = text(response['PlaySessionId']);
     Uri url;
     String method;
-    if (audioIndex != null) {
+    if (audioIndex != null || subtitleIndex != null) {
       final provided = text(source['TranscodingUrl']).isNotEmpty
           ? text(source['TranscodingUrl'])
           : text(source['DirectStreamUrl']);
@@ -498,14 +534,18 @@ class EmbyClient {
         ..removeWhere(
           (key, _) =>
               key.toLowerCase() == 'audiostreamindex' ||
+              key.toLowerCase() == 'subtitlestreamindex' ||
               key.toLowerCase() == 'static',
         );
-      query['AudioStreamIndex'] = audioIndex.toString();
+      if (audioIndex != null) query['AudioStreamIndex'] = '$audioIndex';
+      if (subtitleIndex != null) query['SubtitleStreamIndex'] = '$subtitleIndex';
       url = url.replace(queryParameters: query);
       method = text(source['TranscodingUrl']).isNotEmpty
           ? 'Transcode'
           : 'DirectStream';
-    } else if (!transcode && source['SupportsDirectPlay'] == true) {
+    } else if (!transcode &&
+      withinBitrate(source) &&
+      source['SupportsDirectPlay'] == true) {
       url = endpoint('Videos/${item.id}/stream', {
         'Static': 'true',
         'MediaSourceId': id,
@@ -513,7 +553,9 @@ class EmbyClient {
       });
       method = 'DirectPlay';
     } else {
-      final direct = !transcode && source['SupportsDirectStream'] == true
+            final direct = !transcode &&
+              withinBitrate(source) &&
+              source['SupportsDirectStream'] == true
           ? text(source['DirectStreamUrl'])
           : '';
       final provided = direct.isNotEmpty
@@ -546,6 +588,22 @@ class EmbyClient {
                 text(object(raw)['Codec']),
               ].where((s) => s.isNotEmpty).join(' · '),
               object(raw)['IsDefault'] == true,
+              text(object(raw)['Language']).toLowerCase(),
+            ),
+      ],
+      [
+        for (final raw in array(source['MediaStreams']))
+          if (object(raw)['Type'] == 'Subtitle' && object(raw)['Index'] is int)
+            ServerSubtitleTrack(
+              index: object(raw)['Index'] as int,
+              label: [
+                text(object(raw)['DisplayTitle']),
+                text(object(raw)['Language']),
+                text(object(raw)['Codec']).toUpperCase(),
+              ].where((value) => value.isNotEmpty).join(' · '),
+              language: text(object(raw)['Language']).toLowerCase(),
+              isDefault: object(raw)['IsDefault'] == true,
+              external: object(raw)['IsExternal'] == true,
             ),
       ],
     );

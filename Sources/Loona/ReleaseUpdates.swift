@@ -29,7 +29,7 @@ final class ReleaseUpdates: ObservableObject {
     @Published private(set) var checking = false
     private var lastCheck: Date?
     private var dismissedTag: String?
-    private let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.6.2"
+    private let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.6.3"
 
     var shouldShow: Bool { available != nil && available?.tag_name != dismissedTag }
 

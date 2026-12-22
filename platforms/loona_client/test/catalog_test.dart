@@ -10,9 +10,10 @@ void main() {
       'Id': '1',
       'Name': 'Film',
       'Type': 'Movie',
+      'RunTimeTicks': 9000000000,
       'ImageTags': {'Primary': 'p', 'Logo': 'l'},
       'BackdropImageTags': ['b'],
-      'UserData': {'PlaybackPositionTicks': 20000000},
+      'UserData': {'PlaybackPositionTicks': 20000000, 'LastPlayedDate': '2026-12-20T12:00:00Z'},
       'ProviderIds': {'Imdb': 'tt123'},
       'People': [
         {'Name': 'Director', 'Type': 'Director'},
@@ -21,6 +22,8 @@ void main() {
     expect(item.logo, '1');
     expect(item.backdrop, '1');
     expect(item.resume, 2);
+    expect(item.duration, 900);
+    expect(item.raw['UserData']['LastPlayedDate'], '2026-12-20T12:00:00Z');
     expect(item.directors, ['Director']);
   });
   test('Restores a saved session without a password', () {
@@ -95,7 +98,9 @@ void main() {
         final direct = (profile['DirectPlayProfiles'] as List).first as Map;
         expect(direct['VideoCodec'], 'h264,hevc');
         expect(direct['AudioCodec'], 'aac,ac3');
-        expect(profile['MaxStreamingBitrate'], 80000000);
+        expect(profile['MaxStreamingBitrate'], 20000000);
+        final subtitles = profile['SubtitleProfiles'] as List;
+        expect(subtitles.map((entry) => (entry as Map)['Format']), contains('ass'));
         return http.Response(
           jsonEncode({
             'MediaSources': [
@@ -359,6 +364,83 @@ void main() {
       expect(plan.url.queryParameters.containsKey('audioStreamIndex'), false);
       expect(plan.url.queryParameters.containsKey('Static'), false);
       expect(plan.audioTracks.map((t) => t.index), [1, 3]);
+      client.httpClient.close();
     },
   );
+  test('Playback selection preserves source and all Emby subtitle streams', () async {
+    final client = EmbyClient(
+      client: MockClient((request) async {
+        expect(request.url.path, '/emby/Items/1/PlaybackInfo');
+        final body = jsonDecode(request.body) as Map;
+        expect(body['MediaSourceId'], 'original');
+        expect(body['AudioStreamIndex'], 3);
+        expect(body['SubtitleStreamIndex'], 5);
+        expect(body['EnableDirectPlay'], false);
+        return http.Response(
+          jsonEncode({
+            'PlaySessionId': 'session',
+            'MediaSources': [
+              {
+                'Id': 'original',
+                'TranscodingUrl':
+                    '/emby/videos/1/master.m3u8?AudioStreamIndex=3&SubtitleStreamIndex=5&Static=true',
+                'MediaStreams': [
+                  {'Type': 'Audio', 'Index': 3, 'Language': 'ita', 'DisplayTitle': 'Italiano'},
+                  {'Type': 'Subtitle', 'Index': 4, 'Language': 'eng', 'DisplayTitle': 'English CC'},
+                  {'Type': 'Subtitle', 'Index': 5, 'Language': 'ita', 'DisplayTitle': 'Italiano'},
+                ],
+              },
+            ],
+          }),
+          200,
+        );
+      }),
+    );
+    client.base = Uri.parse('https://example.test/emby');
+    client.token = 'test';
+    client.userId = 'user';
+    final plan = await client.playback(
+      const LoonaItem(id: '1', title: 'Film', type: 'Movie'),
+      audioIndex: 3,
+      subtitleIndex: 5,
+      sourceId: 'original',
+    );
+    expect(plan.sourceId, 'original');
+    expect(plan.subtitleTracks.map((track) => track.index), [4, 5]);
+    expect(plan.subtitleTracks.last.language, 'ita');
+    expect(plan.url.queryParameters['AudioStreamIndex'], '3');
+    expect(plan.url.queryParameters['SubtitleStreamIndex'], '5');
+    expect(plan.url.queryParameters.containsKey('Static'), false);
+    client.httpClient.close();
+  });
+  test('TV playback transcodes sources above the selected bitrate limit', () async {
+    final client = EmbyClient(
+      client: MockClient((request) async {
+        return http.Response(
+          jsonEncode({
+            'MediaSources': [
+              {
+                'Id': 'original',
+                'SupportsDirectPlay': true,
+                'Bitrate': 50000000,
+                'TranscodingUrl': '/emby/videos/1/master.m3u8',
+              },
+            ],
+          }),
+          200,
+        );
+      }),
+    );
+    client.base = Uri.parse('https://example.test/emby');
+    client.token = 'test';
+    client.userId = 'user';
+    final plan = await client.playback(
+      const LoonaItem(id: '1', title: 'Film', type: 'Movie'),
+      television: true,
+      maxStreamingBitrate: 20000000,
+    );
+    expect(plan.method, 'Transcode');
+    expect(plan.url.path, '/emby/videos/1/master.m3u8');
+    client.httpClient.close();
+  });
 }
