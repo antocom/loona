@@ -68,6 +68,7 @@ struct ArtworkView: View {
     @EnvironmentObject var store: AppStore
     let item: MediaItem
     var backdrop = false
+    var transparent = false
     @State private var image: NSImage?
     private var cacheKey: String {
         "\(store.emby.base?.absoluteString ?? "local")|\(item.filePath ?? item.id)|\(backdrop)"
@@ -75,12 +76,14 @@ struct ArtworkView: View {
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                LinearGradient(colors: [Color.indigo.opacity(0.65), LoonaStyle.panel],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                if !transparent {
+                    LinearGradient(colors: [Color.indigo.opacity(0.65), LoonaStyle.panel],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                }
                 if let image {
                     Image(nsImage: image).resizable().scaledToFill()
                         .frame(width: geo.size.width, height: geo.size.height).clipped()
-                } else {
+                } else if !transparent {
                     Image(systemName: item.isContainer ? "tv" : "play.rectangle")
                         .font(.system(size: min(38, geo.size.width / 4)))
                         .foregroundStyle(.white.opacity(0.40))
@@ -95,6 +98,12 @@ struct ArtworkView: View {
             if item.isRemote {
                 if backdrop, item.hasBackdrop == true,
                    let data = try? await store.emby.backdropData(item) {
+                    loaded = NSImage(data: data)
+                }
+                if loaded == nil, backdrop, let id = item.imdbID,
+                   let url = ArtworkURLs.background(imdbID: id),
+                   let (data, response) = try? await URLSession.shared.data(for: ArtworkURLs.request(url)),
+                   let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) {
                     loaded = NSImage(data: data)
                 }
                 if loaded == nil, item.imageTag != nil,
@@ -161,9 +170,10 @@ struct FeatureBanner: View {
     let play: () -> Void
     var seriesEpisodes = false
     var canPlay = true
+    var immersive = false
     var body: some View {
         ZStack(alignment: .leading) {
-            ArtworkView(item: item, backdrop: true)
+            if !immersive { ArtworkView(item: item, backdrop: true) }
             LinearGradient(stops: [
                 .init(color: LoonaStyle.background.opacity(0.97), location: 0),
                 .init(color: LoonaStyle.background.opacity(0.78), location: 0.40),
@@ -176,7 +186,7 @@ struct FeatureBanner: View {
                     .foregroundStyle(LoonaStyle.accent)
                     .padding(.horizontal, 10).padding(.vertical, 5)
                     .background(LoonaStyle.accent.opacity(0.17), in: Capsule())
-                Text(item.title).font(.system(size: 38, weight: .bold)).foregroundStyle(.white).lineLimit(2)
+                MediaLogoTitle(item: item, fontSize: 38)
                 if !item.subtitle.isEmpty {
                     Text(item.subtitle).font(.system(size: 15, weight: .medium)).foregroundStyle(LoonaStyle.text.opacity(0.85))
                 }
@@ -199,8 +209,8 @@ struct FeatureBanner: View {
             }.padding(26)
         }
         .frame(minHeight: 300)
-        .clipShape(RoundedRectangle(cornerRadius: 20))
-        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.08)))
+        .clipShape(RoundedRectangle(cornerRadius: immersive ? 0 : 20))
+        .overlay(RoundedRectangle(cornerRadius: immersive ? 0 : 20).strokeBorder(.white.opacity(immersive ? 0 : 0.08)))
     }
 }
 

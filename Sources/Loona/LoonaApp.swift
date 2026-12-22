@@ -656,7 +656,7 @@ struct LibraryView: View {
             ?? allEpisodes.first { !$0.watched } ?? allEpisodes.first
         return VStack(alignment: .leading, spacing: 18) {
             FeatureBanner(item: series, play: { if let next { play(next) } },
-                          seriesEpisodes: true, canPlay: next != nil)
+                          seriesEpisodes: true, canPlay: next != nil, immersive: true)
             Text("Episodi").font(.system(size: 26, weight: .bold)).foregroundStyle(LoonaStyle.text)
             if !seasons.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -689,6 +689,7 @@ struct LibraryView: View {
                 .padding(12).background(LoonaStyle.panel, in: RoundedRectangle(cornerRadius: 15))
             }
         }
+        .background(alignment: .top) { DetailBackdrop(item: series) }
     }
 
     private func collectionGrid(title: String, items: [MediaItem]) -> some View {

@@ -57,4 +57,26 @@ final class ModelsTests: XCTestCase {
         XCTAssertEqual(episode.subtitle, "Serie · S02 E03")
     }
 
+    func testArtworkMetadataDecoding() throws {
+        let json = """
+        {"Id":"episode","Name":"Episodio","Type":"Episode",
+         "ImageTags":{"Primary":"poster"},
+         "ParentLogoItemId":"series","ParentLogoImageTag":"logo",
+         "ParentBackdropItemId":"series","ParentBackdropImageTags":["backdrop"]}
+        """
+        let item = try JSONDecoder().decode(RemoteItem.self, from: Data(json.utf8)).item
+        XCTAssertEqual(item.logoTag, "logo")
+        XCTAssertEqual(item.logoItemID, "series")
+        XCTAssertEqual(item.backdropItemID, "series")
+        XCTAssertEqual(item.hasBackdrop, true)
+    }
+
+    func testPersonArtworkTagDecoding() throws {
+        let json = """
+        {"Id":"person","Name":"Persona","PrimaryImageTag":"portrait"}
+        """
+        let person = try JSONDecoder().decode(EmbyPerson.self, from: Data(json.utf8))
+        XCTAssertEqual(person.PrimaryImageTag, "portrait")
+    }
+
 }

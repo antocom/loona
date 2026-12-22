@@ -218,17 +218,9 @@ enum TMDBCatalog {
 
 struct TMDBArtwork: View {
     let url: URL?
+    var fallback: URL? = nil
     var body: some View {
-        AsyncImage(url: url) { phase in
-            if let image = phase.image {
-                image.resizable().scaledToFill()
-            } else {
-                ZStack {
-                    LinearGradient(colors: [.indigo.opacity(0.55), LoonaStyle.panel], startPoint: .topLeading, endPoint: .bottomTrailing)
-                    Image(systemName: "film").foregroundStyle(LoonaStyle.muted)
-                }
-            }
-        }.clipped()
+        RemoteArtwork(urls: [url, fallback].compactMap { $0 })
     }
 }
 
@@ -238,7 +230,7 @@ struct TMDBTitleCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             GeometryReader { geo in
-                TMDBArtwork(url: landscape ? (title.backdropURL ?? title.imageURL) : title.imageURL)
+                TMDBArtwork(url: landscape ? title.backdropURL : title.imageURL, fallback: landscape ? title.imageURL : nil)
                     .frame(width: geo.size.width, height: geo.size.height)
             }.aspectRatio(landscape ? 16 / 9 : 0.72, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 12))

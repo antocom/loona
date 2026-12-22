@@ -8,6 +8,7 @@ struct CinemaTitle: Codable, Hashable, Identifiable {
     var releaseInfo: String?
     var poster: String?
     var background: String?
+    var logo: String?
     var description: String?
     var cast: [String]?
     var director: [String]?
@@ -19,6 +20,7 @@ struct CinemaTitle: Codable, Hashable, Identifiable {
     var kind: String { type == "series" ? "series" : "movie" }
     var posterURL: URL? { Self.imageURL(poster) }
     var backgroundURL: URL? { Self.imageURL(background) }
+    var logoURL: URL? { Self.imageURL(logo) }
 
     private static func imageURL(_ value: String?) -> URL? {
         guard let value, let url = URL(string: value), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
@@ -147,16 +149,11 @@ struct CinemaTitleCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             GeometryReader { geo in
-                AsyncImage(url: landscape ? (title.backgroundURL ?? title.posterURL) : title.posterURL) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                    } else {
-                        ZStack {
-                            LoonaStyle.panel
-                            Image(systemName: "film").foregroundStyle(LoonaStyle.muted)
-                        }
-                    }
-                }.frame(width: geo.size.width, height: geo.size.height).clipped()
+                let urls = (landscape
+                    ? [title.backgroundURL, ArtworkURLs.background(imdbID: title.id), title.posterURL, ArtworkURLs.poster(imdbID: title.id)]
+                    : [title.posterURL, ArtworkURLs.poster(imdbID: title.id), title.backgroundURL]).compactMap { $0 }
+                RemoteArtwork(urls: urls)
+                    .frame(width: geo.size.width, height: geo.size.height).clipped()
             }.aspectRatio(landscape ? 16 / 9 : 0.72, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
             Text(title.name).font(.system(size: 15, weight: .semibold)).foregroundStyle(LoonaStyle.text)
@@ -203,15 +200,22 @@ struct CinemaTitlePage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
-            DetailEyebrow(text: "CATALOGO CINEMETA")
-            Text(displayed.name).font(.system(size: 40, weight: .bold)).foregroundStyle(LoonaStyle.text)
-            Text(displayed.year).foregroundStyle(LoonaStyle.muted)
+            VStack(alignment: .leading, spacing: 12) {
+                Spacer(minLength: 0)
+                DetailEyebrow(text: "CATALOGO CINEMETA")
+                CatalogLogoTitle(title: displayed.name, logoURL: displayed.logoURL)
+                Text(displayed.year).foregroundStyle(LoonaStyle.muted)
+            }.frame(minHeight: 300, alignment: .bottomLeading)
             if let description = displayed.description, !description.isEmpty {
                 Text(description).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     .foregroundStyle(LoonaStyle.text).frame(maxWidth: 820, alignment: .leading)
             }
             if let error { Text(error).foregroundStyle(LoonaStyle.muted) }
             CatalogShelves(cast: people, similar: similar, directed: directed, navigate: navigate)
+        }
+        .background(alignment: .top) {
+            CatalogBackdrop(urls: [displayed.backgroundURL, ArtworkURLs.background(imdbID: displayed.id),
+                                   displayed.posterURL].compactMap { $0 })
         }
         .task(id: title.id) {
             do {
@@ -238,11 +242,21 @@ struct CinemaPersonPage: View {
     @State private var seriesSkip: Int? = 0
     @State private var loading = false
     @State private var error: String?
+    @State private var photoCredit: URL?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            DetailEyebrow(text: "PERSONA · CINEMETA")
-            Text(person.name).font(.system(size: 38, weight: .bold)).foregroundStyle(LoonaStyle.text)
+            HStack(spacing: 20) {
+                CreditPortrait(source: .cinema(person), onCredit: { photoCredit = $0 }).frame(width: 120, height: 150)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                VStack(alignment: .leading, spacing: 9) {
+                    DetailEyebrow(text: "PERSONA · CINEMETA")
+                    Text(person.name).font(.system(size: 38, weight: .bold)).foregroundStyle(LoonaStyle.text)
+                    if let photoCredit {
+                        InlineLink("Foto · Wikipedia ↗", destination: photoCredit).font(.system(size: 12))
+                    }
+                }
+            }
             Text("Filmografia").font(.system(size: 24, weight: .bold)).foregroundStyle(LoonaStyle.text)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 220), spacing: 18)], spacing: 20) {
                 ForEach(titles, id: \.id) { title in

@@ -72,6 +72,7 @@ final class EmbyService {
                 URLQueryItem(name: "SortBy", value: "SortName"),
                 URLQueryItem(name: "EnableUserData", value: "true"),
                 URLQueryItem(name: "EnableImages", value: "true"),
+                URLQueryItem(name: "EnableImageTypes", value: "Primary,Backdrop,Logo"),
                 URLQueryItem(name: "StartIndex", value: String(result.count)),
                 URLQueryItem(name: "Limit", value: String(pageSize))
             ]
@@ -144,7 +145,11 @@ final class EmbyService {
     }
 
     func backdropData(_ item: MediaItem) async throws -> Data {
-        try await send(endpoint("Items/\(item.id)/Images/Backdrop/0", [URLQueryItem(name: "maxWidth", value: "1600")]))
+        try await send(endpoint("Items/\(item.backdropItemID ?? item.id)/Images/Backdrop/0", [URLQueryItem(name: "maxWidth", value: "1920")]))
+    }
+
+    func logoData(_ item: MediaItem) async throws -> Data {
+        try await send(endpoint("Items/\(item.logoItemID ?? item.id)/Images/Logo", [URLQueryItem(name: "maxWidth", value: "900")]))
     }
 
     func seriesThemeAsset(_ seriesID: String) async throws -> AVURLAsset? {

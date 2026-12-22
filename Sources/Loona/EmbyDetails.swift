@@ -91,6 +91,7 @@ final class DetailMetadata: ObservableObject {
     @Published var community: Double?
     @Published var critic: Double?
     @Published var imdbRating: String?
+    @Published var externalLogo: URL?
     @Published var links: [EmbyExternalURL] = []
     @Published var cast: [CreditSource] = []
     @Published var similar: [SuggestedTitle] = []
@@ -111,7 +112,7 @@ final class DetailMetadata: ObservableObject {
                 if let title = try await TMDBCatalog.resolve(item, key: tmdbKey) {
                     let enriched = try await TMDBCatalog.enrichment(title, key: tmdbKey)
                     guard !Task.isCancelled else { return }
-                    cast = enriched.cast.map { .tmdb($0) }
+                    cast = matchEmbyPeople(enriched.cast.map { .tmdb($0) })
                     if item.kind == "Movie" {
                         similar = enriched.similar.map { .tmdb($0) }
                         directed = enriched.directed.map { .tmdb($0) }
@@ -133,7 +134,8 @@ final class DetailMetadata: ObservableObject {
             var seen = Set<String>()
             let people = (title.director ?? []).map { CinemaPerson(name: $0, role: "Regia") }
                 + (title.cast ?? []).map { CinemaPerson(name: $0, role: "Cast") }
-            if !people.isEmpty { cast = people.filter { seen.insert($0.id).inserted }.map { .cinema($0) } }
+            if !people.isEmpty { cast = matchEmbyPeople(people.filter { seen.insert($0.id).inserted }.map { .cinema($0) }) }
+            externalLogo = title.logoURL
             sourceNotice = "Catalogo esterno Cinemeta. I suggerimenti simili sono basati sul genere."
             guard item.kind == "Movie" else { return }
             if let suggestions = try? await catalog.similar(to: title), !Task.isCancelled {
@@ -151,12 +153,29 @@ final class DetailMetadata: ObservableObject {
         }
     }
 
+    private func matchEmbyPeople(_ people: [CreditSource]) -> [CreditSource] {
+        let embyPeople = cast.compactMap { person -> EmbyPerson? in
+            if case .emby(let value) = person { return value }
+            return nil
+        }
+        func normalized(_ name: String) -> String {
+            name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        }
+        return people.map { person in
+            if let match = embyPeople.first(where: { normalized($0.Name) == normalized(person.name) && $0.PrimaryImageTag != nil }) {
+                return .emby(match)
+            }
+            return person
+        }
+    }
+
     private func loadBase(_ item: MediaItem, store: AppStore) async {
         let current = UUID()
         generation = current
         community = item.communityRating
         critic = item.criticRating
         imdbRating = nil
+        externalLogo = nil
         links = []
         cast = []
         similar = []
@@ -246,6 +265,9 @@ struct MediaDetailPage: View {
                 }
             }
         }
+        .background(alignment: .top) {
+            if !isEpisode { DetailBackdrop(item: item) }
+        }
         .task(id: item.id + "|" + tmdbKey) {
             await metadata.load(item, store: store, tmdbKey: tmdbKey.trimmingCharacters(in: .whitespacesAndNewlines))
         }
@@ -253,23 +275,16 @@ struct MediaDetailPage: View {
 
     private var movieLayout: some View {
         VStack(alignment: .leading, spacing: 22) {
-            ZStack(alignment: .leading) {
-                ArtworkView(item: item, backdrop: true)
-                LinearGradient(stops: [
-                    .init(color: LoonaStyle.background.opacity(0.98), location: 0),
-                    .init(color: LoonaStyle.background.opacity(0.80), location: 0.38),
-                    .init(color: LoonaStyle.background.opacity(0.12), location: 1)
-                ], startPoint: .leading, endPoint: .trailing)
-                VStack(alignment: .leading, spacing: 12) {
-                    DetailEyebrow(text: item.kind == "Movie" ? "FILM" : "VIDEO")
-                    Text(item.title).font(.system(size: 44, weight: .bold)).foregroundStyle(.white).lineLimit(2)
-                    Text(detailSubtitle).font(.system(size: 16, weight: .medium)).foregroundStyle(LoonaStyle.text.opacity(0.85))
-                    ratingBadges
-                    actions
-                }.padding(26)
+            VStack(alignment: .leading, spacing: 12) {
+                Spacer(minLength: 0)
+                DetailEyebrow(text: item.kind == "Movie" ? "FILM" : "VIDEO")
+                MediaLogoTitle(item: item, externalLogo: metadata.externalLogo)
+                Text(detailSubtitle).font(.system(size: 16, weight: .medium)).foregroundStyle(LoonaStyle.text.opacity(0.85))
+                ratingBadges
+                actions
             }
-            .frame(height: 350).clipShape(RoundedRectangle(cornerRadius: 20))
-            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.08)))
+            .frame(minHeight: 340, alignment: .bottomLeading)
+            .frame(maxWidth: .infinity, alignment: .leading)
             if let overview = item.overview, !overview.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Trama").font(.system(size: 23, weight: .bold)).foregroundStyle(LoonaStyle.text)
@@ -546,10 +561,8 @@ struct ExternalTitleCard: View {
     let title: IMDbTitle
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ZStack {
-                LinearGradient(colors: [.indigo.opacity(0.55), LoonaStyle.panel], startPoint: .topLeading, endPoint: .bottomTrailing)
-                Image(systemName: "film").font(.system(size: 25)).foregroundStyle(LoonaStyle.muted)
-            }.aspectRatio(16 / 9, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 11))
+            RemoteArtwork(urls: [ArtworkURLs.background(imdbID: title.id), ArtworkURLs.poster(imdbID: title.id)].compactMap { $0 })
+                .aspectRatio(16 / 9, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 11))
             Text(title.title).font(.system(size: 15, weight: .semibold)).foregroundStyle(LoonaStyle.text).lineLimit(1)
             Text("\(title.year) · IMDb ↗").font(.system(size: 12)).foregroundStyle(LoonaStyle.muted)
         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -559,6 +572,7 @@ struct ExternalTitleCard: View {
 struct CreditPortrait: View {
     @EnvironmentObject var store: AppStore
     let source: CreditSource
+    var onCredit: ((URL?) -> Void)? = nil
     @State private var image: NSImage?
 
     private var initials: String {
@@ -581,25 +595,41 @@ struct CreditPortrait: View {
         }
         .task(id: source.id) {
             image = nil
-            guard case .emby(let person) = source, let id = person.Id, store.connected else { return }
-            let key = "\(store.emby.base?.absoluteString ?? "")|person|\(id)"
-            if let cached = ArtworkCache.shared.image(for: key) {
-                image = cached
-                return
-            }
-            if let data = try? await store.emby.personImageData(id), !Task.isCancelled,
-               let loaded = NSImage(data: data) {
-                ArtworkCache.shared.store(loaded, for: key)
-                image = loaded
-            }
-        }
-        .overlay {
-            if case .tmdb(let person) = source, let url = person.imageURL {
-                GeometryReader { geo in
-                    TMDBArtwork(url: url).frame(width: geo.size.width, height: geo.size.height)
+            onCredit?(nil)
+            if case .emby(let person) = source, let id = person.Id, store.connected {
+                let key = "\(store.emby.base?.absoluteString ?? "")|person|\(id)|\(person.PrimaryImageTag ?? "")"
+                if let cached = ArtworkCache.shared.image(for: key) {
+                    image = cached
+                    return
+                }
+                if let data = try? await store.emby.personImageData(id), !Task.isCancelled,
+                   let loaded = NSImage(data: data), loaded.isValid {
+                    ArtworkCache.shared.store(loaded, for: key)
+                    image = loaded
+                    return
                 }
             }
+            if case .tmdb(let person) = source, let url = person.imageURL,
+               let loaded = await loadPhoto(url) {
+                image = loaded
+                return
+            }
+            if let photo = await PersonPhotoCatalog.shared.photo(named: source.name),
+               let url = photo.thumbnail?.source, let loaded = await loadPhoto(url), !Task.isCancelled {
+                image = loaded
+                onCredit?(photo.content_urls?.desktop.page)
+            }
         }
+    }
+
+    private func loadPhoto(_ url: URL) async -> NSImage? {
+        let key = "personExternal|" + url.absoluteString
+        if let cached = ArtworkCache.shared.image(for: key) { return cached }
+        guard let (data, response) = try? await URLSession.shared.data(for: ArtworkURLs.request(url)),
+              let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
+              let loaded = NSImage(data: data), loaded.isValid, !Task.isCancelled else { return nil }
+        ArtworkCache.shared.store(loaded, for: key)
+        return loaded
     }
 }
 
@@ -611,6 +641,7 @@ struct PersonDetailPage: View {
     @State private var imdbTitles: [IMDbTitle] = []
     @State private var tmdbTitles: [TMDBTitle] = []
     @State private var biography: String?
+    @State private var photoCredit: URL?
     @AppStorage("tmdbAPIKey") private var tmdbKey = ""
     @State private var filter = "Tutti"
     @State private var loading = false
@@ -633,7 +664,7 @@ struct PersonDetailPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             HStack(alignment: .bottom, spacing: 24) {
-                CreditPortrait(source: source).frame(width: 170, height: 210)
+                CreditPortrait(source: source, onCredit: { photoCredit = $0 }).frame(width: 170, height: 210)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
                 VStack(alignment: .leading, spacing: 9) {
                     DetailEyebrow(text: "PERSONA")
@@ -646,6 +677,9 @@ struct PersonDetailPage: View {
                     }
                     if case .tmdb(let person) = source {
                         InlineLink("Profilo TMDB ↗", destination: person.link).font(.system(size: 14, weight: .medium))
+                    }
+                    if let photoCredit {
+                        InlineLink("Foto · Wikipedia ↗", destination: photoCredit).font(.system(size: 12))
                     }
                 }.padding(.bottom, 8)
                 Spacer(minLength: 0)

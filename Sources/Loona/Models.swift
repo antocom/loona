@@ -24,6 +24,9 @@ struct MediaItem: Identifiable, Codable, Hashable {
     var communityRating: Double?
     var criticRating: Double?
     var tmdbID: String?
+    var logoTag: String? = nil
+    var logoItemID: String? = nil
+    var backdropItemID: String? = nil
     var isRemote: Bool { filePath == nil }
     var isContainer: Bool { isRemote && (kind == "Series" || kind == "Season") }
     var subtitle: String {
@@ -45,6 +48,10 @@ struct RemoteItem: Decodable {
     let Overview: String?
     let ImageTags: [String: String]?
     let BackdropImageTags: [String]?
+    let ParentBackdropItemId: String?
+    let ParentBackdropImageTags: [String]?
+    let ParentLogoItemId: String?
+    let ParentLogoImageTag: String?
     let ProviderIds: [String: String]?
     let CommunityRating: Double?
     let CriticRating: Double?
@@ -67,10 +74,14 @@ struct RemoteItem: Decodable {
                   position: UserData?.PlaybackPositionTicks, watched: UserData?.Played ?? false, canDownload: CanDownload ?? false,
                   seriesID: SeriesId, seasonID: SeasonId, parentID: ParentId, seriesName: SeriesName,
                   index: IndexNumber, parentIndex: ParentIndexNumber, sortName: SortName,
-                  hasBackdrop: BackdropImageTags.map { !$0.isEmpty },
+                  hasBackdrop: BackdropImageTags?.isEmpty == false || ParentBackdropImageTags?.isEmpty == false,
                   imdbID: ProviderIds?.first { $0.key.caseInsensitiveCompare("Imdb") == .orderedSame }?.value,
                   communityRating: CommunityRating, criticRating: CriticRating,
-                  tmdbID: ProviderIds?.first { $0.key.caseInsensitiveCompare("Tmdb") == .orderedSame }?.value)
+                  tmdbID: ProviderIds?.first { $0.key.caseInsensitiveCompare("Tmdb") == .orderedSame }?.value,
+                  logoTag: ImageTags?["Logo"] ?? ParentLogoImageTag,
+                  logoItemID: ImageTags?["Logo"] != nil ? Id : ParentLogoItemId,
+                  backdropItemID: BackdropImageTags?.isEmpty == false ? Id :
+                    (ParentBackdropImageTags?.isEmpty == false ? ParentBackdropItemId : nil))
     }
 }
 
@@ -137,6 +148,7 @@ struct EmbyPerson: Decodable, Identifiable, Hashable {
     let Name: String
     let Role: String?
     let `Type`: String?
+    var PrimaryImageTag: String? = nil
     var id: String { Id ?? Name }
 }
 
