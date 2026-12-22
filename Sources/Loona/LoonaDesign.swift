@@ -179,10 +179,10 @@ struct MediaCard: View {
                     }
                 }
             Text(item.title).font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(LoonaStyle.text).lineLimit(2)
-            if !item.subtitle.isEmpty {
-                Text(item.subtitle).font(.system(size: 12)).foregroundStyle(LoonaStyle.muted).lineLimit(1)
-            }
+                .foregroundStyle(LoonaStyle.text).lineLimit(3)
+                .frame(maxWidth: .infinity, minHeight: 54, alignment: .topLeading)
+            Text(item.subtitle).font(.system(size: 12)).foregroundStyle(LoonaStyle.muted).lineLimit(1)
+                .frame(maxWidth: .infinity, minHeight: 16, alignment: .topLeading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
@@ -432,11 +432,14 @@ struct EpisodeRow: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(item.index.map { "\($0). \(item.title)" } ?? item.title)
                     .font(.system(size: 16, weight: .semibold)).foregroundStyle(LoonaStyle.text)
+                let meta = [item.subtitle, DetailFormat.duration(item.ticks)].compactMap { $0 }.filter { !$0.isEmpty }
+                    .joined(separator: " · ")
+                if !meta.isEmpty {
+                    Text(meta).font(.system(size: 12)).foregroundStyle(LoonaStyle.muted).lineLimit(1)
+                }
                 if let overview = item.overview, !overview.isEmpty {
                     Text(overview).font(.system(size: 13)).foregroundStyle(LoonaStyle.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else if !item.subtitle.isEmpty {
-                    Text(item.subtitle).font(.system(size: 13)).foregroundStyle(LoonaStyle.muted)
+                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 0)

@@ -23,6 +23,7 @@ struct MediaItem: Identifiable, Codable, Hashable {
     var imdbID: String?
     var communityRating: Double?
     var criticRating: Double?
+    var dateCreated: Date? = nil
     var tmdbID: String?
     var logoTag: String? = nil
     var logoItemID: String? = nil
@@ -55,6 +56,7 @@ struct RemoteItem: Decodable {
     let ProviderIds: [String: String]?
     let CommunityRating: Double?
     let CriticRating: Double?
+    let DateCreated: String?
     let RunTimeTicks: Int64?
     let SeriesId: String?
     let SeasonId: String?
@@ -77,11 +79,32 @@ struct RemoteItem: Decodable {
                   hasBackdrop: BackdropImageTags?.isEmpty == false || ParentBackdropImageTags?.isEmpty == false,
                   imdbID: ProviderIds?.first { $0.key.caseInsensitiveCompare("Imdb") == .orderedSame }?.value,
                   communityRating: CommunityRating, criticRating: CriticRating,
+                  dateCreated: RemoteItem.parseDate(DateCreated),
                   tmdbID: ProviderIds?.first { $0.key.caseInsensitiveCompare("Tmdb") == .orderedSame }?.value,
                   logoTag: ImageTags?["Logo"] ?? ParentLogoImageTag,
                   logoItemID: ImageTags?["Logo"] != nil ? Id : ParentLogoItemId,
                   backdropItemID: BackdropImageTags?.isEmpty == false ? Id :
                     (ParentBackdropImageTags?.isEmpty == false ? ParentBackdropItemId : nil))
+    }
+}
+
+extension RemoteItem {
+    /// Emby can emit fractional seconds with more than three digits;
+    /// ISO8601DateFormatter needs a normalized value.
+    static func parseDate(_ value: String?) -> Date? {
+        guard let value, !value.isEmpty else { return nil }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatter.date(from: value) { return date }
+        formatter.formatOptions = [.withInternetDateTime]
+        if let date = formatter.date(from: value) { return date }
+        guard let dot = value.firstIndex(of: ".") else { return nil }
+        let start = value.index(after: dot)
+        let end = value[start...].firstIndex { !$0.isNumber } ?? value.endIndex
+        let digits = String(value[start..<end])
+        let normalized = digits.prefix(3).padding(toLength: 3, withPad: "0", startingAt: 0)
+        let rebuilt = String(value[..<dot]) + "." + normalized + String(value[end...])
+        return formatter.date(from: rebuilt)
     }
 }
 

@@ -15,16 +15,35 @@ struct CinemaTitle: Codable, Hashable, Identifiable {
     var genre: [String]?
     var genres: [String]?
     var imdbRating: String?
+    var trailerStreams: [CinemaTrailer]?
 
     var year: String { String((releaseInfo ?? "").prefix(4)) }
     var kind: String { type == "series" ? "series" : "movie" }
     var posterURL: URL? { Self.imageURL(poster) }
     var backgroundURL: URL? { Self.imageURL(background) }
     var logoURL: URL? { Self.imageURL(logo) }
+    var trailerURL: URL? { trailerStreams?.compactMap(\.urlValue).first }
 
     private static func imageURL(_ value: String?) -> URL? {
         guard let value, let url = URL(string: value), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
         return url
+    }
+}
+
+struct CinemaTrailer: Codable, Hashable {
+    var ytId: String?
+    var url: String?
+    var title: String?
+
+    var urlValue: URL? {
+        if let url, let value = URL(string: url),
+           ["https", "http"].contains(value.scheme?.lowercased() ?? ""), value.host != nil {
+            return value
+        }
+        if let ytId, !ytId.isEmpty {
+            return URL(string: "https://www.youtube.com/watch?v=\(ytId)")
+        }
+        return nil
     }
 }
 
@@ -205,6 +224,10 @@ struct CinemaTitlePage: View {
                 DetailEyebrow(text: "CATALOGO CINEMETA")
                 CatalogLogoTitle(title: displayed.name, logoURL: displayed.logoURL)
                 Text(displayed.year).foregroundStyle(LoonaStyle.muted)
+                if let trailer = displayed.trailerURL {
+                    InlineLink("Guarda trailer", destination: trailer)
+                        .font(.system(size: 14, weight: .semibold))
+                }
                 if displayed.kind == "movie" {
                     RadarrAddButton(candidate: RadarrMovieCandidate(title: displayed.name,
                                                                    year: Int(displayed.year), tmdbID: nil, imdbID: displayed.id))

@@ -407,15 +407,21 @@ struct MediaDetailPage: View {
     }
 
     @ViewBuilder private var ratingBadges: some View {
+        let community = metadata.community.flatMap { (0...10).contains($0) ? $0 : nil }
+        let critic = metadata.critic.flatMap { (0...100).contains($0) ? $0 : nil }
+        let hasRating = metadata.imdbRating != nil || community != nil || critic != nil
         HStack(spacing: 9) {
             if let rating = metadata.imdbRating {
                 DetailRating(label: "IMDb", value: "\(rating) / 10", color: .yellow)
             }
-            if let rating = metadata.community, (0...10).contains(rating) {
+            if let rating = community {
                 DetailRating(label: "Community Emby", value: String(format: "%.1f / 10", rating), color: .yellow)
             }
-            if let rating = metadata.critic, (0...100).contains(rating) {
+            if let rating = critic {
                 DetailRating(label: "Critica Emby", value: String(format: "%.0f%%", rating), color: LoonaStyle.accent)
+            }
+            if !hasRating {
+                DetailRating(label: "Valutazione", value: "n/d", color: LoonaStyle.muted)
             }
         }
     }
@@ -474,8 +480,10 @@ struct MediaDetailPage: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 12))
                                 Text(person.name).font(.system(size: 14, weight: .semibold))
                                     .foregroundStyle(LoonaStyle.text).lineLimit(2)
+                                    .frame(width: 108, height: 34, alignment: .topLeading)
                                 Text(person.role).font(.system(size: 12)).foregroundStyle(LoonaStyle.muted).lineLimit(1)
-                            }.frame(width: 108, alignment: .leading)
+                                    .frame(width: 108, height: 16, alignment: .topLeading)
+                            }.frame(width: 108, alignment: .topLeading)
                         }.buttonStyle(.plain)
                     }
                 }

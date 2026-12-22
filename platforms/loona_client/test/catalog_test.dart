@@ -11,6 +11,9 @@ void main() {
       'Name': 'Film',
       'Type': 'Movie',
       'RunTimeTicks': 9000000000,
+      'CommunityRating': 8.2,
+      'CriticRating': 7.4,
+      'DateCreated': '2026-12-01T10:00:00Z',
       'ImageTags': {'Primary': 'p', 'Logo': 'l'},
       'BackdropImageTags': ['b'],
       'UserData': {'PlaybackPositionTicks': 20000000, 'LastPlayedDate': '2026-12-20T12:00:00Z'},
@@ -23,8 +26,82 @@ void main() {
     expect(item.backdrop, '1');
     expect(item.resume, 2);
     expect(item.duration, 900);
+    expect(item.communityRating, 8.2);
+    expect(item.criticRating, 7.4);
+    expect(item.dateCreated?.toUtc(), DateTime.utc(2026, 12, 1, 10));
+    expect(item.lastPlayed?.toUtc(), DateTime.utc(2026, 12, 20, 12));
     expect(item.raw['UserData']['LastPlayedDate'], '2026-12-20T12:00:00Z');
     expect(item.directors, ['Director']);
+  });
+  test('Trailer metadata accepts direct URLs and YouTube ids', () {
+    expect(
+      trailerUrl({
+        'trailerStreams': [
+          {'ytId': 'abc123'},
+        ],
+      }),
+      'https://www.youtube.com/watch?v=abc123',
+    );
+    expect(
+      trailerUrl({
+        'trailers': [
+          {'url': 'https://trailers.example/video.mp4'},
+        ],
+      }),
+      'https://trailers.example/video.mp4',
+    );
+    expect(trailerUrl({'trailers': ['javascript:alert(1)']}), isEmpty);
+    expect(
+      trailerUrl({
+        'trailers': [
+          {'source': '5PSNL1qE6VY', 'type': 'Trailer'},
+        ],
+      }),
+      'https://www.youtube.com/watch?v=5PSNL1qE6VY',
+    );
+  });
+  test('Episode artwork falls back to the parent thumbnail', () {
+    final episode = LoonaItem.emby({
+      'Id': 'episode',
+      'Name': 'Pilot',
+      'Type': 'Episode',
+      'ParentThumbItemId': 'series-thumb',
+      'ParentBackdropItemId': 'series-backdrop',
+      'BackdropImageTags': [],
+    });
+    expect(episode.poster, 'series-thumb');
+    expect(episode.backdrop, 'series-backdrop');
+  });
+  test('Series and season children follow Emby parent ids in order', () {
+    final series = const LoonaItem(id: 'series', title: 'Serie', type: 'Series');
+    final season = const LoonaItem(id: 'season', title: 'Stagione', type: 'Season');
+    final firstSeason = LoonaItem.emby({
+      'Id': 'season',
+      'Name': 'Stagione 1',
+      'Type': 'Season',
+      'SeriesId': 'series',
+      'IndexNumber': 1,
+    });
+    final episodeTwo = LoonaItem.emby({
+      'Id': 'episode-2',
+      'Name': 'Episodio 2',
+      'Type': 'Episode',
+      'SeasonId': 'season',
+      'ParentId': 'season',
+      'IndexNumber': 2,
+    });
+    final episodeOne = LoonaItem.emby({
+      'Id': 'episode-1',
+      'Name': 'Episodio 1',
+      'Type': 'Episode',
+      'ParentId': 'season',
+      'IndexNumber': 1,
+    });
+    expect(childrenOf(series, [episodeOne, firstSeason, episodeTwo]).single.id, 'season');
+    expect(childrenOf(season, [episodeTwo, episodeOne]).map((item) => item.id), [
+      'episode-1',
+      'episode-2',
+    ]);
   });
   test('Restores a saved session without a password', () {
     final client = EmbyClient();

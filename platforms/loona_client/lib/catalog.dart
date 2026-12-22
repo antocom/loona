@@ -6,11 +6,68 @@ Map<String, dynamic> object(dynamic value) =>
 List<dynamic> array(dynamic value) => value is List ? value : [];
 String text(dynamic value) => value?.toString() ?? '';
 
+String trailerUrl(Map<String, dynamic> data) {
+  final candidates = array(
+    data['trailerStreams'] ?? data['trailers'] ?? data['videos'],
+  );
+  for (final candidate in candidates) {
+    if (candidate is! Map) {
+      final direct = directTrailer(text(candidate));
+      if (direct.isNotEmpty) return direct;
+      continue;
+    }
+    final entry = object(candidate);
+    final explicit = text(entry['url'] ?? entry['Url'] ?? entry['link']);
+    final youtubeId = text(
+      entry['ytId'] ?? entry['youtubeId'] ?? entry['key'] ?? entry['source'],
+    );
+    final value = explicit.isNotEmpty ? explicit : youtubeTrailer(youtubeId);
+    final direct = directTrailer(value);
+    if (direct.isNotEmpty) return direct;
+  }
+  return '';
+}
+
+String youtubeTrailer(String value) {
+  final id = value.trim();
+  if (id.isEmpty) return '';
+  if (id.startsWith('http://') || id.startsWith('https://')) return id;
+  if (RegExp(r'^[A-Za-z0-9_-]{6,}$').hasMatch(id)) {
+    return 'https://www.youtube.com/watch?v=$id';
+  }
+  return '';
+}
+
+String directTrailer(String value) {
+  final uri = Uri.tryParse(value.trim());
+  if (uri != null &&
+      ['http', 'https'].contains(uri.scheme) &&
+      uri.host.isNotEmpty) {
+    return uri.toString();
+  }
+  return '';
+}
+
+DateTime? parseDate(dynamic value) {
+  final raw = text(value).trim();
+  if (raw.isEmpty) return null;
+  var normalized = raw;
+  final match = RegExp(r'^(.*\.)(\d+)(.*)$').firstMatch(raw);
+  if (match != null) {
+    final digits = match.group(2)!;
+    normalized =
+        '${match.group(1)}${digits.padRight(3, '0').substring(0, 3)}${match.group(3)}';
+  }
+  return DateTime.tryParse(normalized)?.toLocal();
+}
+
 class LoonaItem {
-  final String id, title, type, overview, imdb, logo, backdrop, poster;
+  final String id, title, type, overview, imdb, logo, backdrop, poster, trailer;
   final int year;
   final bool external, watched;
   final double resume, duration;
+  final double? communityRating, criticRating, imdbRating;
+  final DateTime? dateCreated, lastPlayed;
   final List<String> cast, directors, genres;
   final Map<String, dynamic> raw;
   const LoonaItem({
@@ -22,11 +79,17 @@ class LoonaItem {
     this.logo = '',
     this.backdrop = '',
     this.poster = '',
+    this.trailer = '',
     this.year = 0,
     this.external = false,
     this.watched = false,
     this.resume = 0,
     this.duration = 0,
+    this.communityRating,
+    this.criticRating,
+    this.imdbRating,
+    this.dateCreated,
+    this.lastPlayed,
     this.cast = const [],
     this.directors = const [],
     this.genres = const [],
@@ -50,10 +113,17 @@ class LoonaItem {
       backdrop: array(m['BackdropImageTags']).isNotEmpty
           ? text(m['Id'])
           : text(m['ParentBackdropItemId']),
-      poster: tags.containsKey('Primary') ? text(m['Id']) : '',
+      poster: tags.containsKey('Primary')
+          ? text(m['Id'])
+          : text(m['ParentThumbItemId']),
       watched: user['Played'] == true,
       resume: ((user['PlaybackPositionTicks'] as num?) ?? 0) / 10000000,
       duration: ((m['RunTimeTicks'] as num?) ?? 0) / 10000000,
+      communityRating: (m['CommunityRating'] as num?)?.toDouble(),
+      criticRating: (m['CriticRating'] as num?)?.toDouble(),
+      imdbRating: double.tryParse(text(m['imdbRating'])),
+      dateCreated: parseDate(m['DateCreated']),
+      lastPlayed: parseDate(user['LastPlayedDate']),
       cast: array(
         m['People'],
       ).map((p) => text(object(p)['Name'])).where((s) => s.isNotEmpty).toList(),
@@ -62,6 +132,7 @@ class LoonaItem {
           .map((p) => text(object(p)['Name']))
           .toList(),
       genres: array(m['Genres']).map(text).toList(),
+      trailer: trailerUrl(m),
       raw: m,
     );
   }
@@ -75,6 +146,8 @@ class LoonaItem {
     overview: text(m['description']),
     year: int.tryParse(text(m['releaseInfo']).split('-').first) ?? 0,
     poster: text(m['poster']),
+    trailer: trailerUrl(m),
+    imdbRating: double.tryParse(text(m['imdbRating'])),
     backdrop: text(m['background']),
     logo: text(m['logo']),
     cast: array(m['cast']).map(text).toList(),
@@ -82,6 +155,28 @@ class LoonaItem {
     genres: array(m['genres'] ?? m['genre']).map(text).toList(),
     raw: m,
   );
+}
+
+List<LoonaItem> childrenOf(LoonaItem parent, List<LoonaItem> library) {
+  final children = library.where((entry) {
+    if (parent.type == 'Series') {
+      return entry.type == 'Season' &&
+          (text(entry.raw['SeriesId']) == parent.id ||
+              text(entry.raw['ParentId']) == parent.id);
+    }
+    if (parent.type == 'Season') {
+      return entry.type == 'Episode' &&
+          (text(entry.raw['SeasonId']) == parent.id ||
+              text(entry.raw['ParentId']) == parent.id);
+    }
+    return false;
+  }).toList();
+  children.sort((a, b) {
+    final first = (a.raw['IndexNumber'] as num?)?.toInt() ?? 0;
+    final second = (b.raw['IndexNumber'] as num?)?.toInt() ?? 0;
+    return first.compareTo(second);
+  });
+  return children;
 }
 
 class RemoteSubtitle {
@@ -273,7 +368,7 @@ class EmbyClient {
       final page = await get('Users/$userId/Items', {
         'Recursive': 'true',
         'IncludeItemTypes': 'Movie,Series,Season,Episode',
-        'Fields': 'Overview,ProviderIds,People,Genres,RunTimeTicks',
+        'Fields': 'Overview,ProviderIds,People,Genres,RunTimeTicks,CommunityRating,CriticRating,DateCreated',
         'EnableImages': 'true',
         'EnableImageTypes': 'Primary,Backdrop,Logo',
         'EnableUserData': 'true',

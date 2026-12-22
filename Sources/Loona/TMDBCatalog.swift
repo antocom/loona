@@ -51,6 +51,18 @@ struct TMDBExternalIDs: Decodable {
     var tvdb_id: Int?
 }
 
+struct TMDBVideo: Decodable, Identifiable {
+    let key: String
+    let site: String
+    let type: String
+    var official: Bool?
+    var id: String { key }
+    var trailerURL: URL? {
+        guard site.lowercased() == "youtube", !key.isEmpty else { return nil }
+        return URL(string: "https://www.youtube.com/watch?v=\(key)")
+    }
+}
+
 struct TMDBPage<T: Decodable>: Decodable {
     let results: [T]
     var total_pages: Int?
@@ -71,6 +83,7 @@ struct TMDBMovieDetails: Decodable {
     var similar: TMDBPage<TMDBTitle>?
     var recommendations: TMDBPage<TMDBTitle>?
     var external_ids: TMDBExternalIDs?
+    var videos: TMDBPage<TMDBVideo>?
 
     func titleItem(kind: String) -> TMDBTitle {
         TMDBTitle(id: id, title: title, name: name, original_title: original_title,
@@ -138,7 +151,7 @@ enum TMDBCatalog {
 
     static func details(_ title: TMDBTitle, key: String) async throws -> TMDBMovieDetails {
         try await get("\(title.kind)/\(title.id)", key: key,
-                      query: localized([URLQueryItem(name: "append_to_response", value: "credits,similar,recommendations,external_ids")]))
+                      query: localized([URLQueryItem(name: "append_to_response", value: "credits,similar,recommendations,external_ids,videos")]))
     }
 
     static func credits(_ person: TMDBPerson, key: String) async throws -> TMDBCombinedCredits {
@@ -289,8 +302,10 @@ struct CatalogShelves: View {
                                             .clipShape(RoundedRectangle(cornerRadius: 12))
                                         Text(person.name).font(.system(size: 14, weight: .semibold))
                                             .foregroundStyle(LoonaStyle.text).lineLimit(2)
+                                            .frame(width: 108, height: 34, alignment: .topLeading)
                                         Text(person.role).font(.system(size: 12)).foregroundStyle(LoonaStyle.muted).lineLimit(1)
-                                    }.frame(width: 108, alignment: .leading)
+                                            .frame(width: 108, height: 16, alignment: .topLeading)
+                                    }.frame(width: 108, alignment: .topLeading)
                                 }.buttonStyle(.plain)
                             }
                         }
@@ -360,6 +375,11 @@ struct TMDBTitlePage: View {
                         DetailRating(label: "TMDB", value: String(format: "%.1f / 10", rating), color: .yellow)
                     }
                     InlineLink("Apri su TMDB ↗", destination: title.link).font(.system(size: 14, weight: .semibold))
+                    if let video = enrichment?.details.videos?.results.first(where: { $0.type == "Trailer" && $0.official == true }) ?? enrichment?.details.videos?.results.first(where: { $0.type == "Trailer" }),
+                       let trailer = video.trailerURL {
+                        InlineLink("Guarda trailer", destination: trailer)
+                            .font(.system(size: 14, weight: .semibold))
+                    }
                     if title.kind == "movie" {
                         RadarrAddButton(candidate: RadarrMovieCandidate(title: title.displayName,
                                                                        year: Int(title.year), tmdbID: title.id, imdbID: nil))
@@ -406,6 +426,7 @@ struct TMDBTitlePage: View {
 struct IMDbTitlePage: View {
     let title: IMDbTitle
     let navigate: (DetailRoute) -> Void
+    @State private var trailerURL: URL?
     var body: some View {
         let imdb = IMDbLibrary.shared
         VStack(alignment: .leading, spacing: 24) {
@@ -417,6 +438,10 @@ struct IMDbTitlePage: View {
                     DetailRating(label: "IMDb", value: title.rating + " / 10", color: .yellow)
                 }
                 InlineLink("Apri su IMDb ↗", destination: title.link)
+                if let trailerURL {
+                    InlineLink("Guarda trailer", destination: trailerURL)
+                        .font(.system(size: 14, weight: .semibold))
+                }
                 if ["movie", "tvMovie"].contains(title.type) {
                     RadarrAddButton(candidate: RadarrMovieCandidate(title: title.title,
                                                                    year: Int(title.year), tmdbID: nil, imdbID: title.id))
@@ -430,6 +455,11 @@ struct IMDbTitlePage: View {
             CatalogShelves(cast: imdb.cast(title.id).map { .imdb($0) },
                            similar: imdb.similarByGenre(title.id).map { .imdb($0) },
                            directed: imdb.sameDirector(title.id).map { .imdb($0) }, navigate: navigate)
+        }
+        .task(id: title.id) {
+            let kind = ["tvSeries", "tvMiniSeries"].contains(title.type) ? "series" : "movie"
+            let result = try? await CinemetaCatalog.shared.title(id: title.id, kind: kind)
+            if !Task.isCancelled { trailerURL = result?.trailerURL }
         }
     }
 }

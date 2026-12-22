@@ -375,6 +375,16 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       return bDate.compareTo(aDate);
     });
 
+  List<LoonaItem> get latestMovies => _latestAdded('Movie');
+
+  List<LoonaItem> get latestSeries => _latestAdded('Series');
+
+  List<LoonaItem> _latestAdded(String type) => items
+      .where((item) => item.type == type)
+      .toList()
+    ..sort((a, b) =>
+        (b.dateCreated ?? DateTime(0)).compareTo(a.dateCreated ?? DateTime(0)));
+
   Future<void> showPreferences() async {
     var selectedLayout = navigationLayout;
     var selectedTheme = themeEnabled;
@@ -694,6 +704,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
             open: open,
             tv: tv,
             continueWatching: section == 'Home' ? continueWatching : const [],
+            latestMovies: section == 'Home' ? latestMovies : const [],
+            latestSeries: section == 'Home' ? latestSeries : const [],
           );
           final content = Column(
             children: [
@@ -908,6 +920,7 @@ class LibraryGrid extends StatelessWidget {
   final ValueChanged<LoonaItem> open;
   final bool tv;
   final List<LoonaItem> continueWatching;
+  final List<LoonaItem> latestMovies, latestSeries;
   const LibraryGrid({
     super.key,
     required this.items,
@@ -916,7 +929,50 @@ class LibraryGrid extends StatelessWidget {
     required this.open,
     required this.tv,
     this.continueWatching = const [],
+    this.latestMovies = const [],
+    this.latestSeries = const [],
   });
+
+  List<Widget> recentShelf(
+    String title,
+    List<LoonaItem> values, {
+    bool autofocus = false,
+  }) {
+    if (values.isEmpty) return [];
+    final width = tv ? 200.0 : 160.0;
+    return [
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 18, 24, 8),
+          child: Text(
+            title,
+            style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+          ),
+        ),
+      ),
+      SliverToBoxAdapter(
+        child: SizedBox(
+          height: TitleTile.extentHeight(width),
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            itemCount: values.length.clamp(0, 12),
+            separatorBuilder: (_, _) => const SizedBox(width: 8),
+            itemBuilder: (_, index) => SizedBox(
+              width: width,
+              child: TitleTile(
+                item: values[index],
+                emby: emby,
+                onTap: () => open(values[index]),
+                autofocus: autofocus && index == 0,
+              ),
+            ),
+          ),
+        ),
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) => CustomScrollView(
     slivers: [
@@ -949,6 +1005,12 @@ class LibraryGrid extends StatelessWidget {
           ),
         ),
       ],
+      ...recentShelf(
+        'Ultimi film aggiunti',
+        latestMovies,
+        autofocus: tv && continueWatching.isEmpty,
+      ),
+      ...recentShelf('Ultime serie aggiunte', latestSeries),
       SliverToBoxAdapter(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
@@ -962,8 +1024,8 @@ class LibraryGrid extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 12),
         sliver: SliverGrid(
           gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-            maxCrossAxisExtent: tv ? 230 : 190,
-            childAspectRatio: .62,
+            maxCrossAxisExtent: tv ? 220 : 180,
+            mainAxisExtent: TitleTile.extentHeight(tv ? 220 : 180),
             mainAxisSpacing: 8,
             crossAxisSpacing: 8,
           ),
@@ -972,7 +1034,12 @@ class LibraryGrid extends StatelessWidget {
               item: items[i],
               emby: emby,
               onTap: () => open(items[i]),
-              autofocus: tv && i == 0,
+              autofocus:
+                  tv &&
+                  continueWatching.isEmpty &&
+                  latestMovies.isEmpty &&
+                  latestSeries.isEmpty &&
+                  i == 0,
             ),
             childCount: items.length,
           ),
@@ -1080,6 +1147,18 @@ class Artwork extends StatelessWidget {
 }
 
 class TitleTile extends StatelessWidget {
+  static const posterAspect = 2 / 3;
+  static const titleHeight = 54.0;
+  static const focusChrome = 22.0;
+
+  /// Height of a tile constrained to [width], including the focus padding.
+  /// The poster keeps a 2:3 frame and the title always reserves three lines,
+  /// so a one-line and a two-line title produce the same card.
+  static double extentHeight(double width) {
+    final poster = (width - focusChrome) / posterAspect;
+    return poster + 8 + titleHeight + focusChrome;
+  }
+
   final LoonaItem item;
   final EmbyClient emby;
   final VoidCallback onTap;
@@ -1096,26 +1175,32 @@ class TitleTile extends StatelessWidget {
     onTap: onTap,
     autofocus: autofocus,
     child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(9),
-            child: SizedBox.expand(
-              child: Artwork(
-                url: emby.image(item, 'Primary'),
-                alternate: catalogArtwork(item.imdb, 'poster'),
-                headers: item.external ? null : emby.headers,
-              ),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(7),
+          child: AspectRatio(
+            aspectRatio: posterAspect,
+            child: Artwork(
+              url: emby.image(item, 'Primary'),
+              alternate: catalogArtwork(item.imdb, 'poster'),
+              headers: item.external ? null : emby.headers,
             ),
           ),
         ),
-        const SizedBox(height: 7),
-        Text(
-          item.title,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontWeight: FontWeight.w600),
+        const SizedBox(height: 8),
+        SizedBox(
+          height: titleHeight,
+          child: Text(
+            item.title,
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontWeight: FontWeight.w600,
+              fontSize: 14,
+              height: 1.25,
+            ),
+          ),
         ),
       ],
     ),
@@ -1610,6 +1695,7 @@ class _DetailPageState extends State<DetailPage>
   List<LoonaItem> similar = [];
   List<LoonaItem> directed = [];
   List<String> cast = [];
+  double? supplementalRating;
   Uri? externalLogo;
   String notice = '';
   String themeMessage = '';
@@ -1704,7 +1790,10 @@ class _DetailPageState extends State<DetailPage>
       if (!item.external) {
         final details = await widget.emby.get(
           'Users/${widget.emby.userId}/Items/${item.id}',
-          {'Fields': 'Overview,People,ProviderIds,Genres'},
+          {
+            'Fields':
+                'Overview,People,ProviderIds,Genres,RunTimeTicks,CommunityRating,CriticRating,DateCreated',
+          },
         );
         if (!mounted) return;
         item = LoonaItem.emby(details);
@@ -1718,6 +1807,7 @@ class _DetailPageState extends State<DetailPage>
       if (!mounted) return;
       setState(() {
         if (item.external && external != null) item = external;
+        supplementalRating = external?.imdbRating;
         cast = item.cast.isNotEmpty ? item.cast : (external?.cast ?? []);
         if (!item.external && external != null) {
           externalLogo = Uri.tryParse(external.logo);
@@ -1775,6 +1865,57 @@ class _DetailPageState extends State<DetailPage>
           PlaybackPage(item: item, emby: widget.emby, tv: widget.tv),
     ),
   );
+
+  Widget _ratingBadge(String label, double? rating, {bool critic = false}) {
+    final missing = rating == null || rating <= 0;
+    final value = missing
+        ? '$label · n/d'
+        : critic || rating > 10
+        ? '$label · ${rating.toStringAsFixed(0)}%'
+        : '$label · ${rating.toStringAsFixed(1)}/10';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: panel,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: Colors.white24),
+      ),
+      child: Text(
+        value,
+        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+      ),
+    );
+  }
+
+  Widget _ratings(LoonaItem item) => Wrap(
+    spacing: 8,
+    runSpacing: 6,
+    children: [
+      _ratingBadge(
+        'Valutazione',
+        item.communityRating ?? item.imdbRating ?? supplementalRating,
+      ),
+      if (item.criticRating != null && item.criticRating! > 0)
+        _ratingBadge('Critica', item.criticRating, critic: true),
+    ],
+  );
+
+  Future<void> _openTrailer() async {
+    final target = Uri.tryParse(item.trailer);
+    if (target == null) return;
+    final opened = await launchUrl(target, mode: LaunchMode.externalApplication);
+    if (!opened && mounted) {
+      setState(() => notice = 'Impossibile aprire il trailer.');
+    }
+  }
+
+  String _formatDuration(double seconds) {
+    final minutes = seconds.round() ~/ 60;
+    final hours = minutes ~/ 60;
+    final remainder = minutes % 60;
+    return hours > 0 ? '${hours}h ${remainder}m' : '$minutes min';
+  }
+
   @override
   Widget build(BuildContext context) {
     final emby = widget.emby;
@@ -1782,21 +1923,7 @@ class _DetailPageState extends State<DetailPage>
         emby.image(item, 'Backdrop') ?? emby.image(item, 'Primary');
     final logo = emby.image(item, 'Logo');
     final headers = item.external ? null : emby.headers;
-    final children =
-        widget.library
-            .where(
-              (e) => e.type == 'Episode' && text(e.raw['SeriesId']) == item.id,
-            )
-            .toList()
-          ..sort((a, b) {
-            final season = ((a.raw['ParentIndexNumber'] as num?) ?? 0)
-                .compareTo((b.raw['ParentIndexNumber'] as num?) ?? 0);
-            return season != 0
-                ? season
-                : ((a.raw['IndexNumber'] as num?) ?? 0).compareTo(
-                    (b.raw['IndexNumber'] as num?) ?? 0,
-                  );
-          });
+    final children = childrenOf(item, widget.library);
     return Scaffold(
       body: CustomScrollView(
         slivers: [
@@ -1860,6 +1987,8 @@ class _DetailPageState extends State<DetailPage>
                           else
                             Text(
                               item.title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                 fontSize: 38,
                                 fontWeight: FontWeight.bold,
@@ -1868,28 +1997,17 @@ class _DetailPageState extends State<DetailPage>
                           Text(
                             [
                               if (item.year > 0) '${item.year}',
-                              item.type == 'Series' ? 'Serie TV' : 'Film',
+                              item.type == 'Series'
+                                  ? 'Serie TV'
+                                  : item.type == 'Season'
+                                  ? 'Stagione'
+                                  : item.type == 'Episode'
+                                  ? 'Episodio'
+                                  : 'Film',
                             ].join(' · '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
-                          if (!item.external && item.type != 'Series')
-                            Padding(
-                              padding: const EdgeInsets.only(top: 12),
-                              child: FilledButton.icon(
-                                onPressed: play,
-                                icon: const Icon(Icons.play_arrow),
-                                label: Text(
-                                  item.resume > 0 ? 'Riprendi' : 'Riproduci',
-                                ),
-                              ),
-                            ),
-                          if (item.external && item.type == 'Movie') ...[
-                            const SizedBox(height: 12),
-                            RadarrAddButton(item: item),
-                          ],
-                          if (item.external && item.type == 'Series') ...[
-                            const SizedBox(height: 12),
-                            SonarrAddButton(item: item),
-                          ],
                         ],
                       ),
                     ),
@@ -1904,6 +2022,33 @@ class _DetailPageState extends State<DetailPage>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (item.type == 'Movie' || item.type == 'Series') ...[
+                    _ratings(item),
+                    const SizedBox(height: 14),
+                  ],
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      if (!item.external &&
+                          ['Movie', 'Episode'].contains(item.type))
+                        FilledButton.icon(
+                          onPressed: play,
+                          icon: const Icon(Icons.play_arrow),
+                          label: Text(item.resume > 0 ? 'Riprendi' : 'Riproduci'),
+                        ),
+                      if (item.external && item.trailer.isNotEmpty)
+                        OutlinedButton.icon(
+                          onPressed: _openTrailer,
+                          icon: const Icon(Icons.play_circle_outline),
+                          label: const Text('Guarda trailer'),
+                        ),
+                      if (item.external && item.type == 'Movie')
+                        RadarrAddButton(item: item),
+                      if (item.external && item.type == 'Series')
+                        SonarrAddButton(item: item),
+                    ],
+                  ),
                   if (item.overview.isNotEmpty) ...[
                     const Text(
                       'Trama',
@@ -1929,12 +2074,12 @@ class _DetailPageState extends State<DetailPage>
                       ),
                     ),
                     SizedBox(
-                      height: 175,
+                      height: PersonTile.extentHeight,
                       child: ListView.builder(
                         scrollDirection: Axis.horizontal,
                         itemCount: cast.length,
                         itemBuilder: (_, i) => SizedBox(
-                          width: 112,
+                          width: PersonTile.tileWidth,
                           child: PersonTile(
                             name: cast[i],
                             item: item,
@@ -1956,17 +2101,95 @@ class _DetailPageState extends State<DetailPage>
                   ],
                   if (children.isNotEmpty) ...[
                     const SizedBox(height: 24),
-                    const Text(
-                      'Episodi',
+                    Text(
+                      item.type == 'Season' ? 'Episodi' : 'Stagioni',
                       style: TextStyle(
                         fontSize: 23,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
                     for (final episode in children)
-                      FocusTile(
-                        onTap: () => open(episode),
-                        child: Text(episode.title),
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: panel,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: FocusTile(
+                            onTap: () => open(episode),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(6),
+                                  child: SizedBox(
+                                    width: 168,
+                                    height: 94,
+                                    child: Artwork(
+                                      url: emby.image(episode, 'Primary') ??
+                                          emby.image(episode, 'Backdrop'),
+                                      alternate: catalogArtwork(
+                                        episode.imdb,
+                                        'poster',
+                                      ),
+                                      headers: episode.external
+                                          ? null
+                                          : emby.headers,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 14),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        episode.title,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w600,
+                                          fontSize: 16,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        [
+                                          if (episode.type == 'Episode')
+                                            'E${(episode.raw['IndexNumber'] as num?)?.toInt() ?? ''}',
+                                          if (episode.type == 'Season')
+                                            ((episode.raw['IndexNumber'] as num?)?.toInt() ?? 0) == 0
+                                                ? 'Speciali'
+                                                : 'Stagione ${(episode.raw['IndexNumber'] as num?)?.toInt()}',
+                                          if (episode.duration > 0)
+                                            _formatDuration(episode.duration),
+                                        ].where((part) => part.isNotEmpty).join(' · '),
+                                        style: const TextStyle(
+                                          fontSize: 13,
+                                          color: Colors.white70,
+                                        ),
+                                      ),
+                                      if (episode.overview.isNotEmpty) ...[
+                                        const SizedBox(height: 6),
+                                        Text(
+                                          episode.overview,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: 13,
+                                            height: 1.3,
+                                            color: Colors.white60,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       ),
                   ],
                   if (similar.isNotEmpty) ...[
@@ -1979,12 +2202,12 @@ class _DetailPageState extends State<DetailPage>
                       ),
                     ),
                     SizedBox(
-                      height: 175,
+                      height: TitleTile.extentHeight(180),
                       child: ListView.builder(
                         scrollDirection: Axis.horizontal,
                         itemCount: similar.length,
                         itemBuilder: (_, i) => SizedBox(
-                          width: 190,
+                          width: 180,
                           child: TitleTile(
                             item: similar[i],
                             emby: emby,
@@ -2004,12 +2227,12 @@ class _DetailPageState extends State<DetailPage>
                       ),
                     ),
                     SizedBox(
-                      height: 175,
+                      height: TitleTile.extentHeight(180),
                       child: ListView.builder(
                         scrollDirection: Axis.horizontal,
                         itemCount: directed.length,
                         itemBuilder: (_, i) => SizedBox(
-                          width: 190,
+                          width: 180,
                           child: TitleTile(
                             item: directed[i],
                             emby: emby,
@@ -2031,6 +2254,11 @@ class _DetailPageState extends State<DetailPage>
 }
 
 class PersonTile extends StatefulWidget {
+  static const tileWidth = 118.0;
+  static const photoWidth = 90.0;
+  static const photoHeight = 120.0;
+  static const extentHeight = 196.0;
+
   final String name;
   final LoonaItem item;
   final EmbyClient emby;
@@ -2100,22 +2328,32 @@ class _PersonTileState extends State<PersonTile> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(9),
-              child: SizedBox.expand(
-                child: Artwork(
-                  url: photo,
-                  headers: isEmby ? widget.emby.headers : null,
-                  fallback: const ColoredBox(
-                    color: panel,
-                    child: Center(child: Icon(Icons.person)),
-                  ),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(7),
+            child: SizedBox(
+              width: PersonTile.photoWidth,
+              height: PersonTile.photoHeight,
+              child: Artwork(
+                url: photo,
+                headers: isEmby ? widget.emby.headers : null,
+                fallback: const ColoredBox(
+                  color: panel,
+                  child: Center(child: Icon(Icons.person)),
                 ),
               ),
             ),
           ),
-          Text(widget.name, maxLines: 2, overflow: TextOverflow.ellipsis),
+          const SizedBox(height: 6),
+          SizedBox(
+            width: PersonTile.photoWidth,
+            height: 36,
+            child: Text(
+              widget.name,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 13, height: 1.2),
+            ),
+          ),
         ],
       ),
     );

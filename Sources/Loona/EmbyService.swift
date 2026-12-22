@@ -83,7 +83,7 @@ final class EmbyService {
             let query = [
                 URLQueryItem(name: "Recursive", value: "true"),
                 URLQueryItem(name: "IncludeItemTypes", value: "Movie,Series,Season,Episode,Video,MusicVideo"),
-                URLQueryItem(name: "Fields", value: "Overview,SortName,ParentId,ProviderIds"),
+                URLQueryItem(name: "Fields", value: "Overview,SortName,ParentId,ProviderIds,CommunityRating,CriticRating,RunTimeTicks,DateCreated"),
                 URLQueryItem(name: "SortBy", value: "SortName"),
                 URLQueryItem(name: "EnableUserData", value: "true"),
                 URLQueryItem(name: "EnableImages", value: "true"),

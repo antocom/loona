@@ -626,6 +626,8 @@ struct LibraryView: View {
                 if layout != .compact {
                     shelf(.continueWatching)
                 }
+                recentShelf("Ultimi film aggiunti", kind: "Movie")
+                recentShelf("Ultime serie aggiunte", kind: "Series")
                 shelf(.movies)
                 shelf(.series)
                 shelf(.local)
@@ -770,6 +772,26 @@ struct LibraryView: View {
             }
         }.padding(26).frame(maxWidth: .infinity, alignment: .leading)
             .background(LoonaStyle.panel, in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    @ViewBuilder private func recentShelf(_ title: String, kind: String) -> some View {
+        let items = store.remote
+            .filter { $0.kind == kind }
+            .sorted { ($0.dateCreated ?? .distantPast) > ($1.dateCreated ?? .distantPast) }
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 13) {
+                Text(title).font(.system(size: 23, weight: .bold)).foregroundStyle(LoonaStyle.text)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 16) {
+                        ForEach(items.prefix(30)) { item in
+                            Button { open(item) } label: { MediaCard(item: item) }
+                                .buttonStyle(.plain).frame(width: 155)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 24)
+        }
     }
 }
 
