@@ -1011,7 +1011,7 @@ class _RadarrSettingsDialogState extends State<RadarrSettingsDialog> {
             if (options case final available?) ...[
               const SizedBox(height: 16),
               DropdownButtonFormField<String>(
-                value: available.folders.any((folder) => folder.path == rootFolder)
+                initialValue: available.folders.any((folder) => folder.path == rootFolder)
                     ? rootFolder
                     : null,
                 decoration: const InputDecoration(labelText: 'Cartella film'),
@@ -1026,7 +1026,7 @@ class _RadarrSettingsDialogState extends State<RadarrSettingsDialog> {
               ),
               const SizedBox(height: 8),
               DropdownButtonFormField<String>(
-                value: available.profiles.any((profile) => '${profile.id}' == profileId)
+                initialValue: available.profiles.any((profile) => '${profile.id}' == profileId)
                     ? profileId
                     : null,
                 decoration: const InputDecoration(labelText: 'Profilo qualità'),
@@ -1076,6 +1076,7 @@ class _RadarrAddButtonState extends State<RadarrAddButton> {
     final root = prefs.getString('radarrRootFolder') ?? '';
     final profile = int.tryParse(prefs.getString('radarrQualityProfileId') ?? '');
     if (address.isEmpty || key.isEmpty || root.isEmpty || profile == null) {
+      if (!mounted) return;
       await showRadarrSettings(context);
       return;
     }
@@ -1237,7 +1238,7 @@ class _SonarrSettingsDialogState extends State<SonarrSettingsDialog> {
             if (options case final available?) ...[
               const SizedBox(height: 16),
               DropdownButtonFormField<String>(
-                value: available.folders.any((folder) => folder.path == rootFolder)
+                initialValue: available.folders.any((folder) => folder.path == rootFolder)
                     ? rootFolder
                     : null,
                 decoration: const InputDecoration(labelText: 'Cartella serie'),
@@ -1252,7 +1253,7 @@ class _SonarrSettingsDialogState extends State<SonarrSettingsDialog> {
               ),
               const SizedBox(height: 8),
               DropdownButtonFormField<String>(
-                value: available.profiles.any((profile) => '${profile.id}' == profileId)
+                initialValue: available.profiles.any((profile) => '${profile.id}' == profileId)
                     ? profileId
                     : null,
                 decoration: const InputDecoration(labelText: 'Profilo qualità'),
@@ -1302,6 +1303,7 @@ class _SonarrAddButtonState extends State<SonarrAddButton> {
     final root = prefs.getString('sonarrRootFolder') ?? '';
     final profile = int.tryParse(prefs.getString('sonarrQualityProfileId') ?? '');
     if (address.isEmpty || key.isEmpty || root.isEmpty || profile == null) {
+      if (!mounted) return;
       await showSonarrSettings(context);
       return;
     }
@@ -1710,7 +1712,7 @@ class _DetailPageState extends State<DetailPage>
                   ],
                   if (similar.isNotEmpty) ...[
                     const SizedBox(height: 24),
-                    const Text(
+                    Text(
                       item.type == 'Series' ? 'Serie simili' : 'Film simili',
                       style: TextStyle(
                         fontSize: 23,
