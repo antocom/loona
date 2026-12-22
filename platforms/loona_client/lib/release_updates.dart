@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 
-const loonaVersion = '0.6.6';
+const loonaVersion = '0.6.7';
 const loonaApkAsset = 'Loona-Android-FireTV.apk';
 
 bool isNewerLoonaVersion(String candidate, String current) {
