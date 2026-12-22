@@ -1,0 +1,40 @@
+name: Publish verified Loona 0.6.0 packages
+
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/publish-existing.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Loona-macOS
+          path: packages
+          run-id: 51044525400
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: Loona-Windows-x64
+          path: packages
+          run-id: 51045483402
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: Loona-Android-FireTV
+          path: packages
+          run-id: 51045483402
+          github-token: ${{ github.token }}
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create v0.6.0 packages/Loona-macOS.zip packages/Loona-Windows-x64.zip packages/Loona-Android-FireTV.apk --target "$GITHUB_SHA" --title "Loona 0.6.0" --generate-notes

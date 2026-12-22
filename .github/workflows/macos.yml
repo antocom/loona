@@ -3,6 +3,7 @@ name: Loona builds
 on:
   push:
     branches: [main, master]
+    paths-ignore: [".github/workflows/publish-existing.yml"]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
