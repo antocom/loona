@@ -68,7 +68,6 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   bool tv = false;
   bool themeEnabled = true;
   String navigationLayout = 'automatic';
-  int tvStreamingBitrate = 20000000;
   List<String> savedServers = [];
   final updates = ReleaseUpdates();
   Timer? updateTimer;
@@ -324,7 +323,6 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     final prefs = await SharedPreferences.getInstance();
     themeEnabled = prefs.getBool('seriesThemeEnabled') ?? true;
     navigationLayout = prefs.getString('navigationLayout') ?? 'automatic';
-    tvStreamingBitrate = prefs.getInt('tvStreamingBitrate') ?? 20000000;
     address.text = prefs.getString('server') ?? '';
     savedServers =
         prefs.getStringList('servers') ??
@@ -538,7 +536,6 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   Future<void> showPreferences() async {
     var selectedLayout = navigationLayout;
     var selectedTheme = themeEnabled;
-    var selectedBitrate = tvStreamingBitrate;
     final result = await showDialog<Map<String, Object?>>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -579,33 +576,6 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                   value: selectedTheme,
                   onChanged: (value) => refresh(() => selectedTheme = value),
                 ),
-                if (tv) ...[
-                  const SizedBox(height: 8),
-                  const Text('Qualità streaming TV'),
-                  RadioGroup<int>(
-                    groupValue: selectedBitrate,
-                    onChanged: (next) {
-                      if (next != null) refresh(() => selectedBitrate = next);
-                    },
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        for (final (bitrate, label) in [
-                          (8000000, 'Rete lenta · 8 Mbps'),
-                          (20000000, 'Bilanciata · 20 Mbps'),
-                          (40000000, 'Alta · 40 Mbps'),
-                          (80000000, 'Massima · 80 Mbps'),
-                        ])
-                          RadioListTile<int>(
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            value: bitrate,
-                            title: Text(label),
-                          ),
-                      ],
-                    ),
-                  ),
-                ],
               ],
             ),
           ),
@@ -619,7 +589,6 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
             onPressed: () => Navigator.pop(dialogContext, {
               'layout': selectedLayout,
               'theme': selectedTheme,
-              'bitrate': selectedBitrate,
             }),
             child: const Text('Salva'),
           ),
@@ -630,11 +599,9 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('navigationLayout', selectedLayout);
     await prefs.setBool('seriesThemeEnabled', result['theme']! as bool);
-    await prefs.setInt('tvStreamingBitrate', result['bitrate']! as int);
     setState(() {
       navigationLayout = selectedLayout;
       themeEnabled = result['theme']! as bool;
-      tvStreamingBitrate = result['bitrate']! as int;
     });
   }
 
@@ -2667,6 +2634,49 @@ class _PersonPageState extends State<PersonPage> {
   );
 }
 
+class PlayerQuality {
+  final String id, label;
+  final int bitrate;
+  final int? width, height;
+  final bool transcode;
+  const PlayerQuality(
+    this.id,
+    this.label,
+    this.bitrate, {
+    this.width,
+    this.height,
+    this.transcode = false,
+  });
+}
+
+const playerQualities = [
+  PlayerQuality('auto', 'Auto · diretta, massima qualità', 100000000),
+  PlayerQuality(
+    '1080p',
+    '1080p · 12 Mbps',
+    12000000,
+    width: 1920,
+    height: 1080,
+    transcode: true,
+  ),
+  PlayerQuality(
+    '720p',
+    '720p · 4 Mbps',
+    4000000,
+    width: 1280,
+    height: 720,
+    transcode: true,
+  ),
+  PlayerQuality(
+    '480p',
+    '480p · 1,5 Mbps',
+    1500000,
+    width: 854,
+    height: 480,
+    transcode: true,
+  ),
+];
+
 class PlaybackPage extends StatefulWidget {
   final LoonaItem item;
   final EmbyClient emby;
@@ -2685,13 +2695,16 @@ class _PlaybackPageState extends State<PlaybackPage> {
   late final Player player = Player(
     configuration: const PlayerConfiguration(
       title: 'Loona',
-      bufferSize: 64 * 1024 * 1024,
+      bufferSize: 32 * 1024 * 1024,
     ),
   );
+  // On Android, mediacodec with the GPU output avoids the slow copy path
+  // used by auto-safe, which causes frame drops on TV devices.
   late final VideoController video = VideoController(
     player,
-    configuration: const VideoControllerConfiguration(
-      hwdec: 'auto-safe',
+    configuration: VideoControllerConfiguration(
+      vo: Platform.isAndroid ? 'gpu' : null,
+      hwdec: Platform.isAndroid ? 'mediacodec' : 'auto-safe',
       enableHardwareAcceleration: true,
     ),
   );
@@ -2701,12 +2714,18 @@ class _PlaybackPageState extends State<PlaybackPage> {
   Timer? bufferingTimer;
   final FocusNode playFocus = FocusNode(debugLabel: 'Play');
   final FocusNode rootFocus = FocusNode(debugLabel: 'Player');
+  final FocusNode backFocus = FocusNode(debugLabel: 'Back');
+  final FocusNode rewindFocus = FocusNode(debugLabel: 'Rewind');
+  final FocusNode forwardFocus = FocusNode(debugLabel: 'Forward');
+  final FocusNode audioFocus = FocusNode(debugLabel: 'AudioTrack');
+  final FocusNode subtitleFocus = FocusNode(debugLabel: 'Subtitles');
+  final FocusNode qualityFocus = FocusNode(debugLabel: 'Quality');
   bool dialogOpen = false;
   PlaybackPlan? plan;
   int? selectedServerAudio, selectedServerSubtitle;
   Duration position = Duration.zero;
   int lastReport = -10;
-  int tvStreamingBitrate = 20000000;
+  PlayerQuality quality = playerQualities.first;
   bool retried = false, recovering = false, controls = true;
   bool passthrough = false;
   int subtitleDelay = 0;
@@ -2760,13 +2779,13 @@ class _PlaybackPageState extends State<PlaybackPage> {
     IconData icon,
     String label,
     VoidCallback action, {
-    bool primary = false,
+    FocusNode? focusNode,
   }) {
     if (!widget.tv) {
       return IconButton(tooltip: label, onPressed: action, icon: Icon(icon));
     }
     return FocusTile(
-      focusNode: primary ? playFocus : null,
+      focusNode: focusNode,
       onTap: () {
         reveal();
         action();
@@ -2806,10 +2825,36 @@ class _PlaybackPageState extends State<PlaybackPage> {
     start();
   }
 
+  Future<PlaybackPlan> openPlan({
+    int? audioIndex,
+    int? subtitleIndex,
+    String? sourceId,
+    bool forceTranscode = false,
+  }) {
+    final transcode = forceTranscode || quality.transcode;
+    return widget.emby.playback(
+      widget.item,
+      transcode: transcode,
+      television: widget.tv,
+      audioIndex: audioIndex,
+      subtitleIndex: subtitleIndex,
+      sourceId: sourceId,
+      maxStreamingBitrate: transcode && !quality.transcode
+          ? (widget.tv ? 40000000 : 80000000)
+          : quality.bitrate,
+      maxWidth: quality.width,
+      maxHeight: quality.height,
+    );
+  }
+
   Future<void> start() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      tvStreamingBitrate = prefs.getInt('tvStreamingBitrate') ?? 20000000;
+      final savedQuality = prefs.getString('playerQuality') ?? 'auto';
+      quality = playerQualities.firstWhere(
+        (q) => q.id == savedQuality,
+        orElse: () => playerQualities.first,
+      );
       subtitleDelay = clampSubtitleDelay(prefs.getInt('subtitleDelayMs') ?? 0);
       if (mounted) {
         setState(() => subtitleAppearance = SubtitleAppearance.load(prefs));
@@ -2839,11 +2884,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
       final savedSubtitleIndex = int.tryParse(
         prefs.getString('subtitleTrack:${widget.item.id}') ?? '',
       );
-      plan = await widget.emby.playback(
-        widget.item,
-        television: widget.tv,
-        maxStreamingBitrate: widget.tv ? tvStreamingBitrate : null,
-      );
+      plan = await openPlan();
       final initialPlan = plan!;
       final preferredAudioTrack = initialPlan.audioTracks
               .where((track) => track.index == savedAudioIndex)
@@ -2876,13 +2917,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
       final chooseAudio = selectedServerAudio != null;
       final chooseSubtitle = selectedServerSubtitle != null;
       if (chooseAudio || chooseSubtitle) {
-        plan = await widget.emby.playback(
-          widget.item,
-          television: widget.tv,
+        plan = await openPlan(
           audioIndex: chooseAudio ? selectedServerAudio : null,
           subtitleIndex: chooseSubtitle ? selectedServerSubtitle : null,
           sourceId: initialPlan.sourceId,
-          maxStreamingBitrate: widget.tv ? tvStreamingBitrate : null,
         );
       }
       if (!mounted) return;
@@ -2931,14 +2969,11 @@ class _PlaybackPageState extends State<PlaybackPage> {
     retried = true;
     recovering = true;
     try {
-      final next = await widget.emby.playback(
-        widget.item,
-        transcode: true,
-        television: widget.tv,
+      final next = await openPlan(
         audioIndex: selectedServerAudio,
         subtitleIndex: selectedServerSubtitle,
         sourceId: plan?.sourceId,
-        maxStreamingBitrate: widget.tv ? tvStreamingBitrate : null,
+        forceTranscode: true,
       );
       if (!mounted) return;
       plan = next;
@@ -2953,6 +2988,82 @@ class _PlaybackPageState extends State<PlaybackPage> {
       if (mounted) setState(() => error = e.toString());
     } finally {
       recovering = false;
+    }
+  }
+
+  Future<void> qualityDialog() async {
+    dialogOpen = true;
+    hideTimer?.cancel();
+    try {
+      final choice = await showDialog<PlayerQuality>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Qualità'),
+          content: SizedBox(
+            width: 440,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final q in playerQualities)
+                    FocusTile(
+                      autofocus: q.id == quality.id,
+                      selected: q.id == quality.id,
+                      onTap: () => Navigator.pop(dialogContext, q),
+                      child: trackLabel(q.label, q.id == quality.id),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Chiudi'),
+            ),
+          ],
+        ),
+      );
+      if (choice != null && mounted && choice.id != quality.id) {
+        await applyQuality(choice);
+      }
+    } finally {
+      dialogOpen = false;
+      reveal(focusPlay: widget.tv);
+    }
+  }
+
+  Future<void> applyQuality(PlayerQuality next) async {
+    final previous = quality;
+    setState(() => quality = next);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('playerQuality', next.id);
+    final current = plan;
+    if (current == null) return;
+    try {
+      final at = player.state.position;
+      final wasPlaying = player.state.playing;
+      final nextPlan = await openPlan(
+        audioIndex: selectedServerAudio,
+        subtitleIndex: selectedServerSubtitle,
+        sourceId: current.sourceId,
+      );
+      await player.open(
+        Media(nextPlan.url.toString(), httpHeaders: widget.emby.headers, start: at),
+        play: wasPlaying,
+      );
+      if (!mounted) return;
+      setState(() {
+        plan = nextPlan;
+        retried = next.transcode;
+      });
+    } catch (e) {
+      await prefs.setString('playerQuality', previous.id);
+      if (!mounted) return;
+      setState(() => quality = previous);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Cambio qualità non riuscito: $e')),
+      );
     }
   }
 
@@ -2985,6 +3096,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
     buffering?.cancel();
     playFocus.dispose();
     rootFocus.dispose();
+    backFocus.dispose();
+    rewindFocus.dispose();
+    forwardFocus.dispose();
+    audioFocus.dispose();
+    subtitleFocus.dispose();
+    qualityFocus.dispose();
     player.dispose();
     super.dispose();
   }
@@ -3022,13 +3139,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
     final nextSubtitle = subtitleIndex ?? selectedServerSubtitle;
     final at = player.state.position;
     final wasPlaying = player.state.playing;
-    final next = await widget.emby.playback(
-      widget.item,
-      television: widget.tv,
+    final next = await openPlan(
       audioIndex: nextAudio,
       subtitleIndex: nextSubtitle,
       sourceId: previous.sourceId,
-      maxStreamingBitrate: widget.tv ? tvStreamingBitrate : null,
     );
     await player.open(
       Media(next.url.toString(), httpHeaders: widget.emby.headers, start: at),
@@ -3507,7 +3621,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
             controller: video,
             controls: NoVideoControls,
             fit: BoxFit.contain,
-            filterQuality: FilterQuality.medium,
+            filterQuality: FilterQuality.low,
             subtitleViewConfiguration: subtitleAppearance.view(
               MediaQuery.sizeOf(context).height,
             ),
@@ -3533,10 +3647,20 @@ class _PlaybackPageState extends State<PlaybackPage> {
                     color: Colors.black54,
                     child: Row(
                       children: [
-                        IconButton(
-                          onPressed: () => Navigator.pop(context),
-                          icon: const Icon(Icons.arrow_back),
-                        ),
+                        if (widget.tv)
+                          FocusTile(
+                            focusNode: backFocus,
+                            onTap: () => Navigator.pop(context),
+                            child: const Padding(
+                              padding: EdgeInsets.all(6),
+                              child: Icon(Icons.arrow_back),
+                            ),
+                          )
+                        else
+                          IconButton(
+                            onPressed: () => Navigator.pop(context),
+                            icon: const Icon(Icons.arrow_back),
+                          ),
                         Expanded(
                           child: Text(
                             widget.item.title,
@@ -3577,18 +3701,21 @@ class _PlaybackPageState extends State<PlaybackPage> {
                                       .clamp(1.0, double.infinity);
                                   return Column(
                                     children: [
-                                      Slider(
-                                        value: current.inMilliseconds
-                                            .toDouble()
-                                            .clamp(0.0, max),
-                                        max: max,
-                                        onChanged: total == Duration.zero
-                                            ? null
-                                            : (v) => player.seek(
-                                                Duration(
-                                                  milliseconds: v.round(),
+                                      ExcludeFocus(
+                                        excluding: widget.tv,
+                                        child: Slider(
+                                          value: current.inMilliseconds
+                                              .toDouble()
+                                              .clamp(0.0, max),
+                                          max: max,
+                                          onChanged: total == Duration.zero
+                                              ? null
+                                              : (v) => player.seek(
+                                                  Duration(
+                                                    milliseconds: v.round(),
+                                                  ),
                                                 ),
-                                              ),
+                                        ),
                                       ),
                                       Text(
                                         '${clock(current)} / ${clock(total)}',
@@ -3609,6 +3736,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
                                     ? position - const Duration(seconds: 10)
                                     : Duration.zero,
                               ),
+                              focusNode: rewindFocus,
                             ),
                             StreamBuilder<bool>(
                               stream: player.stream.playing,
@@ -3619,7 +3747,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
                                     : Icons.play_arrow,
                                 state.data == true ? 'Pausa' : 'Riproduci',
                                 player.playOrPause,
-                                primary: true,
+                                focusNode: playFocus,
                               ),
                             ),
                             controlButton(
@@ -3628,23 +3756,27 @@ class _PlaybackPageState extends State<PlaybackPage> {
                               () => player.seek(
                                 position + const Duration(seconds: 10),
                               ),
+                              focusNode: forwardFocus,
                             ),
                             controlButton(
                               Icons.audiotrack,
                               'Audio',
                               () => tracks(true),
+                              focusNode: audioFocus,
                             ),
                             controlButton(
                               Icons.subtitles,
                               'Sottotitoli',
                               () => tracks(false),
+                              focusNode: subtitleFocus,
                             ),
                             if (widget.tv)
-                              controlButton(Icons.high_quality, 'Prova transcodifica', () {
-                                if (!retried && plan?.method != 'Transcode') {
-                                  recover();
-                                }
-                              }),
+                              controlButton(
+                                Icons.high_quality,
+                                'Qualità',
+                                qualityDialog,
+                                focusNode: qualityFocus,
+                              ),
                           ],
                         ),
                       ],

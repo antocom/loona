@@ -269,7 +269,7 @@ class EmbyClient {
 
   Map<String, String> get headers => {
     'X-Emby-Authorization':
-        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.6.4"',
+        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.6.5"',
     if (token.isNotEmpty) 'X-Emby-Token': token,
   };
 
@@ -519,6 +519,8 @@ class EmbyClient {
     int? subtitleIndex,
     String? sourceId,
     int? maxStreamingBitrate,
+    int? maxWidth,
+    int? maxHeight,
   }) async {
     // Let the server preserve the original streams whenever the player can decode them.
     final defaultBitrate = transcode
@@ -555,6 +557,8 @@ class EmbyClient {
                     .join(',')
               : 'eac3,ac3,aac',
           'MaxAudioChannels': '8',
+          if (maxWidth != null) 'MaxWidth': maxWidth,
+          if (maxHeight != null) 'MaxHeight': maxHeight,
         },
       ],
       'SubtitleProfiles': [

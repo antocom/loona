@@ -10,7 +10,7 @@ struct LoonaRelease: Decodable, Equatable {
 
 enum LoonaVersionInfo {
     static var current: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.6.4"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.6.5"
     }
 }
 
