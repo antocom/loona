@@ -536,63 +536,104 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   Future<void> showPreferences() async {
     var selectedLayout = navigationLayout;
     var selectedTheme = themeEnabled;
+    Widget dialogButton(String label, VoidCallback onTap, {bool primary = false}) =>
+        FocusTile(
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+            decoration: BoxDecoration(
+              color: primary ? accent.withValues(alpha: .2) : Colors.transparent,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: primary ? accent : Colors.white24,
+              ),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                color: primary ? accent : Colors.white,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        );
     final result = await showDialog<Map<String, Object?>>(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 40, vertical: 16),
         title: const Text('Preferenze'),
         content: SizedBox(
-          width: 440,
+          width: 460,
+          height: 300,
           child: StatefulBuilder(
-            builder: (context, refresh) => Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
+            builder: (context, refresh) => ListView(
               children: [
-                const Text('Layout navigazione'),
-                RadioGroup<String>(
-                  groupValue: selectedLayout,
-                  onChanged: (next) {
-                    if (next != null) refresh(() => selectedLayout = next);
-                  },
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (final (value, label) in [
-                        ('automatic', 'Automatico'),
-                        ('sidebar', 'Menu laterale'),
-                        ('top', 'Menu superiore'),
-                      ])
-                        RadioListTile<String>(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          value: value,
-                          title: Text(label),
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(6, 0, 6, 6),
+                  child: Text('Layout navigazione'),
+                ),
+                for (final (value, label) in [
+                  ('automatic', 'Automatico'),
+                  ('sidebar', 'Menu laterale'),
+                  ('top', 'Menu superiore'),
+                ])
+                  FocusTile(
+                    autofocus: value == selectedLayout,
+                    selected: value == selectedLayout,
+                    onTap: () => refresh(() => selectedLayout = value),
+                    child: Row(
+                      children: [
+                        Icon(
+                          value == selectedLayout
+                              ? Icons.radio_button_checked
+                              : Icons.radio_button_unchecked,
+                          color: value == selectedLayout ? accent : Colors.white54,
                         ),
+                        const SizedBox(width: 12),
+                        Expanded(child: Text(label)),
+                      ],
+                    ),
+                  ),
+                const SizedBox(height: 6),
+                FocusTile(
+                  selected: selectedTheme,
+                  onTap: () => refresh(() => selectedTheme = !selectedTheme),
+                  child: Row(
+                    children: [
+                      Icon(
+                        selectedTheme
+                            ? Icons.check_box
+                            : Icons.check_box_outline_blank,
+                        color: selectedTheme ? accent : Colors.white54,
+                      ),
+                      const SizedBox(width: 12),
+                      const Expanded(child: Text('Riproduci temi delle serie')),
                     ],
                   ),
                 ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Riproduci temi delle serie'),
-                  value: selectedTheme,
-                  onChanged: (value) => refresh(() => selectedTheme = value),
+                const SizedBox(height: 10),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    dialogButton(
+                      'Annulla',
+                      () => Navigator.pop(dialogContext),
+                    ),
+                    const SizedBox(width: 8),
+                    dialogButton(
+                      'Salva',
+                      () => Navigator.pop(dialogContext, {
+                        'layout': selectedLayout,
+                        'theme': selectedTheme,
+                      }),
+                      primary: true,
+                    ),
+                  ],
                 ),
               ],
             ),
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Annulla'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, {
-              'layout': selectedLayout,
-              'theme': selectedTheme,
-            }),
-            child: const Text('Salva'),
-          ),
-        ],
       ),
     );
     if (result == null || !mounted) return;
@@ -1075,8 +1116,8 @@ class _FocusTileState extends State<FocusTile> {
             if ((next - offset.pixels).abs() >= 1) {
               offset.animateTo(
                 next.toDouble(),
-                duration: const Duration(milliseconds: 240),
-                curve: Curves.easeOutCubic,
+                duration: const Duration(milliseconds: 160),
+                curve: Curves.easeOut,
               );
             }
           }
@@ -1088,18 +1129,18 @@ class _FocusTileState extends State<FocusTile> {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.all(2),
+    padding: const EdgeInsets.all(1),
     child: AnimatedScale(
-      scale: focused ? 1.035 : 1,
-      duration: const Duration(milliseconds: 140),
-      curve: Curves.easeOutCubic,
+      scale: focused ? 1.025 : 1,
+      duration: const Duration(milliseconds: 110),
+      curve: Curves.easeOut,
       child: Material(
         color: Colors.transparent,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(10),
         child: InkWell(
           autofocus: widget.autofocus,
           focusNode: widget.focusNode,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(10),
           focusColor: Colors.transparent,
           hoverColor: Colors.transparent,
           highlightColor: Colors.transparent,
@@ -1107,29 +1148,21 @@ class _FocusTileState extends State<FocusTile> {
           onFocusChange: focusChanged,
           onTap: widget.onTap,
           child: AnimatedContainer(
-            duration: const Duration(milliseconds: 140),
-            curve: Curves.easeOutCubic,
+            duration: const Duration(milliseconds: 110),
+            curve: Curves.easeOut,
             decoration: BoxDecoration(
               color: focused
-                  ? accent.withValues(alpha: .16)
+                  ? accent.withValues(alpha: .12)
                   : widget.selected
-                  ? accent.withValues(alpha: .14)
+                  ? accent.withValues(alpha: .12)
                   : Colors.transparent,
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(10),
               border: Border.all(
                 color: focused ? accent : Colors.transparent,
-                width: 3,
+                width: 2,
               ),
-              boxShadow: focused
-                  ? [
-                      BoxShadow(
-                        color: accent.withValues(alpha: .35),
-                        blurRadius: 16,
-                      ),
-                    ]
-                  : const [],
             ),
-            padding: const EdgeInsets.all(6),
+            padding: const EdgeInsets.all(4),
             child: widget.child,
           ),
         ),
@@ -1336,6 +1369,7 @@ class Artwork extends StatelessWidget {
   final Uri? alternate;
   final Map<String, String>? headers;
   final BoxFit fit;
+  final AlignmentGeometry alignment;
   final Widget fallback;
   const Artwork({
     super.key,
@@ -1343,6 +1377,7 @@ class Artwork extends StatelessWidget {
     this.alternate,
     this.headers,
     this.fit = BoxFit.cover,
+    this.alignment = Alignment.center,
     this.fallback = const ColoredBox(
       color: panel,
       child: Center(child: Icon(Icons.movie)),
@@ -1355,7 +1390,7 @@ class Artwork extends StatelessWidget {
         : Image.network(
             alternate.toString(),
             fit: fit,
-            alignment: Alignment.center,
+            alignment: alignment,
             errorBuilder: (_, __, ___) => fallback,
           );
     if (url == null) return backup();
@@ -1363,7 +1398,7 @@ class Artwork extends StatelessWidget {
       url.toString(),
       headers: headers,
       fit: fit,
-      alignment: Alignment.center,
+      alignment: alignment,
       errorBuilder: (_, __, ___) => backup(),
       loadingBuilder: (c, child, progress) =>
           progress == null ? child : fallback,
@@ -1374,7 +1409,7 @@ class Artwork extends StatelessWidget {
 class TitleTile extends StatelessWidget {
   static const posterAspect = 2 / 3;
   static const titleHeight = 54.0;
-  static const focusChrome = 22.0;
+  static const focusChrome = 14.0;
 
   /// Height of a tile constrained to [width], including the focus padding.
   /// The poster keeps a 2:3 frame and the title always reserves three lines,
@@ -1396,13 +1431,13 @@ class TitleTile extends StatelessWidget {
     this.autofocus = false,
   });
   @override
-  Widget build(BuildContext context) => FocusTile(
-    onTap: onTap,
-    autofocus: autofocus,
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        ClipRRect(
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      FocusTile(
+        onTap: onTap,
+        autofocus: autofocus,
+        child: ClipRRect(
           borderRadius: BorderRadius.circular(7),
           child: AspectRatio(
             aspectRatio: posterAspect,
@@ -1413,9 +1448,12 @@ class TitleTile extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(height: 8),
-        SizedBox(
-          height: titleHeight,
+      ),
+      const SizedBox(height: 8),
+      SizedBox(
+        height: titleHeight,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6),
           child: Text(
             item.title,
             maxLines: 3,
@@ -1427,8 +1465,8 @@ class TitleTile extends StatelessWidget {
             ),
           ),
         ),
-      ],
-    ),
+      ),
+    ],
   );
 }
 
@@ -1927,6 +1965,7 @@ class _DetailPageState extends State<DetailPage>
   Player? themePlayer;
   StreamSubscription<String>? themeErrors;
   int themeGeneration = 0;
+  Directory? themeTempDir;
   @override
   void initState() {
     super.initState();
@@ -1960,6 +1999,42 @@ class _DetailPageState extends State<DetailPage>
     }
   }
 
+  Future<File?> _downloadTheme(Uri url, int generation) async {
+    try {
+      final response = await http
+          .get(url, headers: widget.emby.headers)
+          .timeout(const Duration(seconds: 20));
+      if (response.statusCode < 200 ||
+          response.statusCode >= 300 ||
+          response.bodyBytes.isEmpty) {
+        return null;
+      }
+      final type = (response.headers['content-type'] ?? '').toLowerCase();
+      final extension = type.contains('flac')
+          ? 'flac'
+          : type.contains('mp4') || type.contains('m4a')
+          ? 'm4a'
+          : type.contains('ogg')
+          ? 'ogg'
+          : type.contains('wav')
+          ? 'wav'
+          : 'mp3';
+      final dir = await Directory.systemTemp.createTemp('loona-theme');
+      if (generation != themeGeneration) {
+        try {
+          await dir.delete(recursive: true);
+        } catch (_) {}
+        return null;
+      }
+      themeTempDir = dir;
+      final file = File('${dir.path}/theme.$extension');
+      await file.writeAsBytes(response.bodyBytes, flush: true);
+      return file;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> startTheme() async {
     if (!widget.themeEnabled || item.external || item.type != 'Series') return;
     stopTheme();
@@ -1972,6 +2047,10 @@ class _DetailPageState extends State<DetailPage>
         setState(() => themeMessage = 'Emby non ha fornito un tema musicale per questa serie.');
         return;
       }
+      // Download the theme first: playing a local file avoids network and
+      // HTTP header failures in the audio backend.
+      final file = await _downloadTheme(url, generation);
+      if (!mounted || generation != themeGeneration) return;
       final next = Player();
       themePlayer = next;
       themeErrors?.cancel();
@@ -1983,7 +2062,11 @@ class _DetailPageState extends State<DetailPage>
       await next.setVolume(25);
       await next.setPlaylistMode(PlaylistMode.single);
       if (!mounted || generation != themeGeneration) return;
-      await next.open(Media(url.toString(), httpHeaders: widget.emby.headers));
+      await next.open(
+        file != null
+            ? Media(Uri.file(file.path).toString())
+            : Media(url.toString(), httpHeaders: widget.emby.headers),
+      );
     } catch (error) {
       if (generation == themeGeneration) {
         stopTheme();
@@ -1998,6 +2081,13 @@ class _DetailPageState extends State<DetailPage>
     themeErrors = null;
     final previous = themePlayer;
     themePlayer = null;
+    final dir = themeTempDir;
+    themeTempDir = null;
+    if (dir != null) {
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
+    }
     if (previous != null) unawaited(previous.dispose());
   }
 
@@ -2141,6 +2231,39 @@ class _DetailPageState extends State<DetailPage>
     return hours > 0 ? '${hours}h ${remainder}m' : '$minutes min';
   }
 
+  Widget _actionButton(
+    IconData icon,
+    String label,
+    VoidCallback onTap, {
+    bool primary = false,
+    bool autofocus = false,
+  }) => FocusTile(
+    autofocus: autofocus,
+    onTap: onTap,
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+      decoration: BoxDecoration(
+        color: primary ? accent.withValues(alpha: .2) : panel,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: primary ? accent : Colors.white24),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 20, color: primary ? accent : Colors.white),
+          const SizedBox(width: 8),
+          Text(
+            label,
+            style: TextStyle(
+              color: primary ? accent : Colors.white,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final emby = widget.emby;
@@ -2149,12 +2272,22 @@ class _DetailPageState extends State<DetailPage>
     final logo = emby.image(item, 'Logo');
     final headers = item.external ? null : emby.headers;
     final children = childrenOf(item, widget.library);
+    final meta = [
+      if (item.year > 0) '${item.year}',
+      item.type == 'Series'
+          ? 'Serie TV'
+          : item.type == 'Season'
+          ? 'Stagione'
+          : item.type == 'Episode'
+          ? 'Episodio'
+          : 'Film',
+    ].join(' · ');
     return Scaffold(
       body: CustomScrollView(
         slivers: [
           SliverToBoxAdapter(
             child: SizedBox(
-              height: 440,
+              height: widget.tv ? 190 : 360,
               child: Stack(
                 fit: StackFit.expand,
                 children: [
@@ -2169,104 +2302,97 @@ class _DetailPageState extends State<DetailPage>
                       gradient: LinearGradient(
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
-                        colors: [Color(0x33000000), Color(0x0010121c), ink],
-                        stops: [0, .5, 1],
+                        colors: [Color(0x22000000), Color(0x9910121c), ink],
+                        stops: [0, .55, 1],
                       ),
                     ),
                   ),
                   Align(
                     alignment: Alignment.topLeft,
                     child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: BackButton(
-                        onPressed: () => Navigator.of(context).pop(),
-                      ),
-                    ),
-                  ),
-                  Align(
-                    alignment: Alignment.bottomLeft,
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (logo != null || externalLogo != null)
-                            SizedBox(
-                              width: 350,
-                              height: 100,
-                              child: Artwork(
-                                url: logo,
-                                alternate: externalLogo,
-                                headers: headers,
-                                fit: BoxFit.contain,
-                                fallback: Text(
-                                  item.title,
-                                  style: const TextStyle(
-                                    fontSize: 38,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
+                      padding: const EdgeInsets.all(12),
+                      child: widget.tv
+                          ? FocusTile(
+                              onTap: () => Navigator.of(context).pop(),
+                              child: const Padding(
+                                padding: EdgeInsets.all(6),
+                                child: Icon(Icons.arrow_back),
                               ),
                             )
-                          else
-                            Text(
-                              item.title,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 38,
-                                fontWeight: FontWeight.bold,
-                              ),
+                          : BackButton(
+                              onPressed: () => Navigator.of(context).pop(),
                             ),
-                          Text(
-                            [
-                              if (item.year > 0) '${item.year}',
-                              item.type == 'Series'
-                                  ? 'Serie TV'
-                                  : item.type == 'Season'
-                                  ? 'Stagione'
-                                  : item.type == 'Episode'
-                                  ? 'Episodio'
-                                  : 'Film',
-                            ].join(' · '),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
-                      ),
                     ),
                   ),
+                  if (logo != null || externalLogo != null)
+                    Align(
+                      alignment: Alignment.bottomLeft,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(24, 12, 24, 10),
+                        child: SizedBox(
+                          width: widget.tv ? 220 : 320,
+                          height: widget.tv ? 60 : 90,
+                          child: Artwork(
+                            url: logo,
+                            alternate: externalLogo,
+                            headers: headers,
+                            fit: BoxFit.contain,
+                            alignment: Alignment.centerLeft,
+                            fallback: const SizedBox.shrink(),
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),
           ),
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.all(24),
+              padding: const EdgeInsets.fromLTRB(24, 12, 24, 24),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  Text(
+                    item.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: widget.tv ? 28 : 34,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    meta,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 14, color: Colors.white70),
+                  ),
                   if (item.type == 'Movie' || item.type == 'Series') ...[
+                    const SizedBox(height: 10),
                     _ratings(item),
-                    const SizedBox(height: 14),
                   ],
+                  const SizedBox(height: 14),
                   Wrap(
                     spacing: 10,
                     runSpacing: 10,
                     children: [
                       if (!item.external &&
                           ['Movie', 'Episode'].contains(item.type))
-                        FilledButton.icon(
-                          onPressed: play,
-                          icon: const Icon(Icons.play_arrow),
-                          label: Text(item.resume > 0 ? 'Riprendi' : 'Riproduci'),
+                        _actionButton(
+                          Icons.play_arrow,
+                          item.resume > 0 ? 'Riprendi' : 'Riproduci',
+                          play,
+                          primary: true,
+                          autofocus: widget.tv,
                         ),
                       if (item.external && item.trailer.isNotEmpty)
-                        OutlinedButton.icon(
-                          onPressed: _openTrailer,
-                          icon: const Icon(Icons.play_circle_outline),
-                          label: const Text('Guarda trailer'),
+                        _actionButton(
+                          Icons.play_circle_outline,
+                          'Guarda trailer',
+                          _openTrailer,
+                          autofocus: widget.tv,
                         ),
                       if (item.external && item.type == 'Movie')
                         RadarrAddButton(item: item),
@@ -2275,6 +2401,7 @@ class _DetailPageState extends State<DetailPage>
                     ],
                   ),
                   if (item.overview.isNotEmpty) ...[
+                    const SizedBox(height: 20),
                     const Text(
                       'Trama',
                       style: TextStyle(
@@ -2283,7 +2410,7 @@ class _DetailPageState extends State<DetailPage>
                       ),
                     ),
                     const SizedBox(height: 8),
-                    SelectableText(item.overview),
+                    Text(item.overview),
                   ],
                   if (themeMessage.isNotEmpty) ...[
                     const SizedBox(height: 12),
