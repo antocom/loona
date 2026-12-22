@@ -277,12 +277,15 @@ final class IMDbLibrary: ObservableObject {
 
     func similarByGenre(_ titleID: String) -> [IMDbTitle] {
         guard let db = database(),
-              let genres = db.rows("SELECT genres FROM titles WHERE id=?", [titleID]).first?.first,
+              let title = db.rows("SELECT genres,type FROM titles WHERE id=?", [titleID]).first,
+              let genres = title.first,
               let genre = genres.split(separator: ",").first, genre != "\\N" else { return [] }
+        let isSeries = ["tvSeries", "tvMiniSeries"].contains(title[1])
+        let types = isSeries ? "'tvSeries','tvMiniSeries'" : "'movie'"
         return db.rows("""
             SELECT t.id,t.title,t.year,t.type,coalesce(r.rating,''),coalesce(r.votes,'')
             FROM titles t JOIN ratings r ON r.id=t.id
-            WHERE t.type='movie' AND t.id<>? AND (','||t.genres||',') LIKE ?
+            WHERE t.type IN (\(types)) AND t.id<>? AND (','||t.genres||',') LIKE ?
             ORDER BY CAST(r.votes AS INTEGER) DESC LIMIT 12
             """, [titleID, "%,\(genre),%"]).map(Self.titleRow)
     }
@@ -292,8 +295,16 @@ struct DataSourcesPreferences: View {
     let chooseFolder: () -> Void
     @ObservedObject private var imdb = IMDbLibrary.shared
     @AppStorage("tmdbAPIKey") private var tmdbKey = ""
+    @AppStorage("radarrBaseURL") private var radarrAddress = ""
+    @AppStorage("radarrRootFolder") private var radarrRootFolder = ""
+    @AppStorage("radarrQualityProfileID") private var radarrProfileRaw = ""
     @State private var tmdbStatus = ""
     @State private var checkingTMDB = false
+    @State private var radarrAPIKey = ""
+    @State private var radarrFolders: [RadarrRootFolder] = []
+    @State private var radarrProfiles: [RadarrQualityProfile] = []
+    @State private var radarrStatus = ""
+    @State private var checkingRadarr = false
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Fonti dei dati").font(.system(size: 24, weight: .bold)).foregroundStyle(LoonaStyle.text)
@@ -324,6 +335,63 @@ struct DataSourcesPreferences: View {
                 Text("This product uses the TMDB API but is not endorsed or certified by TMDB.")
                     .font(.caption2).foregroundStyle(LoonaStyle.muted)
             }
+            Divider()
+            VStack(alignment: .leading, spacing: 9) {
+                Text("Radarr").font(.headline).foregroundStyle(LoonaStyle.text)
+                Text("Collega Radarr per aggiungere i film suggeriti che non sono nella libreria Emby.")
+                    .font(.system(size: 13)).foregroundStyle(LoonaStyle.muted)
+                TextField("Indirizzo Radarr", text: $radarrAddress).textFieldStyle(.roundedBorder)
+                SecureField("Chiave API", text: $radarrAPIKey).textFieldStyle(.roundedBorder)
+                HStack {
+                    Button(checkingRadarr ? "Verifica…" : "Verifica e carica opzioni") {
+                        checkingRadarr = true
+                        Task {
+                            defer { checkingRadarr = false }
+                            do {
+                                let client = try RadarrClient(address: radarrAddress, apiKey: radarrAPIKey)
+                                let options = try await client.testConnection()
+                                guard RadarrSecretStore.save(radarrAPIKey) else {
+                                    radarrStatus = "Impossibile salvare la chiave nel portachiavi."
+                                    return
+                                }
+                                radarrFolders = options.folders
+                                radarrProfiles = options.profiles
+                                if !options.folders.contains(where: { $0.path == radarrRootFolder }),
+                                   let first = options.folders.first { radarrRootFolder = first.path }
+                                if !options.profiles.contains(where: { String($0.id) == radarrProfileRaw }),
+                                   let first = options.profiles.first { radarrProfileRaw = String(first.id) }
+                                radarrStatus = options.folders.isEmpty || options.profiles.isEmpty
+                                    ? "Radarr è collegato, ma non ha cartelle o profili qualità disponibili."
+                                    : "Collegamento riuscito."
+                            } catch {
+                                radarrStatus = error.localizedDescription
+                            }
+                        }
+                    }.disabled(checkingRadarr || radarrAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if checkingRadarr { ProgressView().controlSize(.small) }
+                }
+                if !radarrFolders.isEmpty {
+                    Picker("Cartella film", selection: $radarrRootFolder) {
+                        ForEach(radarrFolders) { folder in Text(folder.path).tag(folder.path) }
+                    }
+                }
+                if !radarrProfiles.isEmpty {
+                    Picker("Profilo qualità", selection: $radarrProfileRaw) {
+                        ForEach(radarrProfiles) { profile in Text(profile.name).tag(String(profile.id)) }
+                    }
+                }
+                if !radarrStatus.isEmpty { Text(radarrStatus).font(.caption).foregroundStyle(LoonaStyle.muted) }
+            }
+            .task {
+                radarrAPIKey = RadarrSecretStore.load()
+                if !radarrAPIKey.isEmpty, let client = try? RadarrClient(address: radarrAddress, apiKey: radarrAPIKey),
+                   let options = try? await client.testConnection() {
+                    radarrFolders = options.folders
+                    radarrProfiles = options.profiles
+                }
+            }
+            Divider()
+            SonarrPreferences()
             Divider()
             VStack(alignment: .leading, spacing: 9) {
                 Text("IMDb").font(.headline).foregroundStyle(LoonaStyle.text)

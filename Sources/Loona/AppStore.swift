@@ -67,6 +67,7 @@ final class AppStore: ObservableObject {
     private var recovering = false
     private var pendingResume: Double?
     private var audioGroup: AVMediaSelectionGroup?
+    private var serverAudioOptions: [Int: AVMediaSelectionOption] = [:]
     private var subtitleGroup: AVMediaSelectionGroup?
     private var itemObservation: NSKeyValueObservation?
     private var rateObservation: NSKeyValueObservation?
@@ -225,7 +226,7 @@ final class AppStore: ObservableObject {
     }
 
     func play(_ item: MediaItem, forceTranscode: Bool = false,
-              audioIndex: Int? = nil, subtitleIndex: Int? = nil) async {
+              audioIndex: Int? = nil, subtitleIndex: Int? = nil, sourceID: String? = nil) async {
         guard !Task.isCancelled else { return }
         stop()
         selectedServerAudio = audioIndex
@@ -246,7 +247,7 @@ final class AppStore: ObservableObject {
                 asset = AVURLAsset(url: URL(fileURLWithPath: path))
             } else {
                 let result = try await emby.stream(item, forceTranscode: forceTranscode,
-                                                   audioIndex: audioIndex, subtitleIndex: subtitleIndex)
+                                                   audioIndex: audioIndex, subtitleIndex: subtitleIndex, sourceID: sourceID)
                 remoteStream = result
                 asset = result.asset
             }
@@ -377,6 +378,23 @@ final class AppStore: ObservableObject {
             selectedServerAudio = audioSelection
             selectedServerSubtitle = selectedServerSubtitle ?? -1
             canDisableSubtitles = true
+            if stream?.method == "DirectPlay",
+               let group = try? await asset.loadMediaSelectionGroup(for: .audible),
+               generation == current {
+                let server = tracks.filter { $0.type == "Audio" }.compactMap { track -> (Int, String?)? in
+                    guard let index = track.Index else { return nil }
+                    return (index, track.Language)
+                }
+                if let mapping = AudioTrackMatching.mapping(server: server, options: group.options.map(\.extendedLanguageTag)) {
+                    audioGroup = group
+                    serverAudioOptions = mapping.mapValues { group.options[$0] }
+                    if let option = audioGroup.flatMap({ item.currentMediaSelection.selectedMediaOption(in: $0) }),
+                       let index = serverAudioOptions.first(where: { $0.value == option })?.key {
+                        audioSelection = index
+                        selectedServerAudio = index
+                    }
+                }
+            }
             if let group = try? await asset.loadMediaSelectionGroup(for: .legible),
                generation == current, group.allowsEmptySelection {
                 subtitleGroup = group
@@ -407,9 +425,10 @@ final class AppStore: ObservableObject {
             item.watched = false
         }
         let wasPaused = playbackPhase == .paused
+        let sourceID = playbackSourceID
         let cues = externalCues, name = externalSubtitleName, selection = subtitleSelection
         Task {
-            await play(item, audioIndex: audio, subtitleIndex: subtitle)
+            await play(item, audioIndex: audio, subtitleIndex: subtitle, sourceID: sourceID)
             if preserveText && !cues.isEmpty {
                 externalCues = cues
                 externalSubtitleName = name
@@ -440,6 +459,13 @@ final class AppStore: ObservableObject {
     }
 
     func selectAudio(_ index: Int) {
+        if let group = audioGroup, let option = serverAudioOptions[index],
+           let item = player?.currentItem {
+            item.select(option, in: group)
+            audioSelection = index
+            selectedServerAudio = index
+            return
+        }
         if let track = audioTracks.first(where: { $0.id == index }), let serverIndex = track.serverIndex {
             restartWithTracks(audio: serverIndex, subtitle: selectedServerSubtitle, preserveText: true)
             return
@@ -618,6 +644,7 @@ final class AppStore: ObservableObject {
         playbackError = nil
         playbackPhase = .loading
         audioGroup = nil
+        serverAudioOptions = [:]
         subtitleGroup = nil
         audioTracks = []
         subtitleTracks = []

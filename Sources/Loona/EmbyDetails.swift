@@ -113,8 +113,8 @@ final class DetailMetadata: ObservableObject {
                     let enriched = try await TMDBCatalog.enrichment(title, key: tmdbKey)
                     guard !Task.isCancelled else { return }
                     cast = matchEmbyPeople(enriched.cast.map { .tmdb($0) })
+                    similar = enriched.similar.map { .tmdb($0) }
                     if item.kind == "Movie" {
-                        similar = enriched.similar.map { .tmdb($0) }
                         directed = enriched.directed.map { .tmdb($0) }
                     }
                     sourceNotice = "Dati del catalogo esterno forniti da TMDB."
@@ -137,10 +137,11 @@ final class DetailMetadata: ObservableObject {
             if !people.isEmpty { cast = matchEmbyPeople(people.filter { seen.insert($0.id).inserted }.map { .cinema($0) }) }
             externalLogo = title.logoURL
             sourceNotice = "Catalogo esterno Cinemeta. I suggerimenti simili sono basati sul genere."
-            guard item.kind == "Movie" else { return }
+            guard ["Movie", "Series"].contains(item.kind) else { return }
             if let suggestions = try? await catalog.similar(to: title), !Task.isCancelled {
                 similar = suggestions.map { .cinema($0) }
             }
+            guard item.kind == "Movie" else { return }
             let films = await catalog.directed(by: title.director ?? [], excluding: title.id)
             guard !Task.isCancelled else { return }
             directed = films.map { .cinema($0) }
@@ -194,14 +195,18 @@ final class DetailMetadata: ObservableObject {
             links = details.ExternalUrls ?? []
             var seenPeople = Set<String>()
             cast = (details.People ?? []).filter { seenPeople.insert($0.id).inserted }.map { .emby($0) }
-            if item.kind == "Movie", let mapped {
+            if ["Movie", "Series"].contains(item.kind), let mapped {
                 similar = imdb.similarByGenre(mapped.id).map { .imdb($0) }
+            }
+            if item.kind == "Movie", let mapped {
                 directed = imdb.sameDirector(mapped.id).map { .imdb($0) }
             }
         } else if let mapped {
             cast = imdb.cast(mapped.id).map { .imdb($0) }
-            if item.kind == "Movie" || item.kind == "Video" {
+            if item.kind == "Movie" || item.kind == "Series" {
                 similar = imdb.similarByGenre(mapped.id).map { .imdb($0) }
+            }
+            if item.kind == "Movie" || item.kind == "Video" {
                 directed = imdb.sameDirector(mapped.id).map { .imdb($0) }
             }
         }
@@ -236,7 +241,7 @@ struct MediaDetailPage: View {
                 creditShelf(isEpisode ? "Cast dell’episodio" : "Cast e regia")
             }
             if !isEpisode {
-                suggestionShelf("Film simili", titles: metadata.similar)
+                suggestionShelf(item.kind == "Series" ? "Serie simili" : "Film simili", titles: metadata.similar)
                 suggestionShelf("Dallo stesso regista", titles: metadata.directed)
             }
             if metadata.loading {

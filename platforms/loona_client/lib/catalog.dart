@@ -112,11 +112,25 @@ class EmbyHttpError implements Exception {
       : 'Emby ha risposto con errore $status.';
 }
 
+class ServerAudioTrack {
+  final int index;
+  final String label;
+  final bool isDefault;
+  const ServerAudioTrack(this.index, this.label, this.isDefault);
+}
+
 class PlaybackPlan {
   final Uri url;
   final String method;
   final String sourceId, sessionId;
-  const PlaybackPlan(this.url, this.method, this.sourceId, this.sessionId);
+  final List<ServerAudioTrack> audioTracks;
+  const PlaybackPlan(
+    this.url,
+    this.method,
+    this.sourceId,
+    this.sessionId, [
+    this.audioTracks = const [],
+  ]);
 }
 
 class EmbyClient {
@@ -138,7 +152,7 @@ class EmbyClient {
 
   Map<String, String> get headers => {
     'X-Emby-Authorization':
-        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.6.1"',
+        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.6.2"',
     if (token.isNotEmpty) 'X-Emby-Token': token,
   };
 
@@ -383,6 +397,8 @@ class EmbyClient {
     LoonaItem item, {
     bool transcode = false,
     bool television = false,
+    int? audioIndex,
+    String? sourceId,
   }) async {
     // Let the server preserve the original streams whenever the player can decode them.
     final bitrate = transcode
@@ -429,9 +445,11 @@ class EmbyClient {
       'Items/${item.id}/PlaybackInfo',
       {
         'UserId': userId,
+        if (sourceId != null) 'MediaSourceId': sourceId,
+        if (audioIndex != null) 'AudioStreamIndex': audioIndex,
         'IsPlayback': true,
-        'EnableDirectPlay': !transcode,
-        'EnableDirectStream': !transcode,
+        'EnableDirectPlay': !transcode && audioIndex == null,
+        'EnableDirectStream': !transcode && audioIndex == null,
         'EnableTranscoding': true,
         'MaxStreamingBitrate': bitrate,
         'DeviceProfile': profile,
@@ -455,12 +473,39 @@ class EmbyClient {
     if (sources.isEmpty) {
       throw Exception('Nessuna sorgente di riproduzione disponibile.');
     }
-    final source = sources.first;
+    final source = sourceId == null
+        ? sources.first
+        : sources.firstWhere(
+            (s) => text(s['Id']) == sourceId,
+            orElse: () => throw Exception('Sorgente non disponibile.'),
+          );
     final id = text(source['Id']);
     final session = text(response['PlaySessionId']);
     Uri url;
     String method;
-    if (!transcode && source['SupportsDirectPlay'] == true) {
+    if (audioIndex != null) {
+      final provided = text(source['TranscodingUrl']).isNotEmpty
+          ? text(source['TranscodingUrl'])
+          : text(source['DirectStreamUrl']);
+      if (provided.isEmpty) throw Exception('Traccia audio non disponibile.');
+      url = base!.resolve(provided);
+      if (url.scheme != base!.scheme ||
+          url.host != base!.host ||
+          url.port != base!.port) {
+        throw Exception('Indirizzo dello stream non valido.');
+      }
+      final query = Map<String, String>.from(url.queryParameters)
+        ..removeWhere(
+          (key, _) =>
+              key.toLowerCase() == 'audiostreamindex' ||
+              key.toLowerCase() == 'static',
+        );
+      query['AudioStreamIndex'] = audioIndex.toString();
+      url = url.replace(queryParameters: query);
+      method = text(source['TranscodingUrl']).isNotEmpty
+          ? 'Transcode'
+          : 'DirectStream';
+    } else if (!transcode && source['SupportsDirectPlay'] == true) {
       url = endpoint('Videos/${item.id}/stream', {
         'Static': 'true',
         'MediaSourceId': id,
@@ -490,8 +535,275 @@ class EmbyClient {
       method,
       id,
       session,
+      [
+        for (final raw in array(source['MediaStreams']))
+          if (object(raw)['Type'] == 'Audio' && object(raw)['Index'] is int)
+            ServerAudioTrack(
+              object(raw)['Index'] as int,
+              [
+                text(object(raw)['DisplayTitle']),
+                text(object(raw)['Language']),
+                text(object(raw)['Codec']),
+              ].where((s) => s.isNotEmpty).join(' · '),
+              object(raw)['IsDefault'] == true,
+            ),
+      ],
     );
   }
+}
+
+class RadarrRootFolder {
+  final String path;
+  const RadarrRootFolder(this.path);
+  factory RadarrRootFolder.fromJson(Map<String, dynamic> json) =>
+      RadarrRootFolder(text(json['path']));
+}
+
+class RadarrQualityProfile {
+  final int id;
+  final String name;
+  const RadarrQualityProfile(this.id, this.name);
+  factory RadarrQualityProfile.fromJson(Map<String, dynamic> json) =>
+      RadarrQualityProfile((json['id'] as num).toInt(), text(json['name']));
+}
+
+class RadarrOptions {
+  final List<RadarrRootFolder> folders;
+  final List<RadarrQualityProfile> profiles;
+  const RadarrOptions(this.folders, this.profiles);
+}
+
+class RadarrClient {
+  final http.Client client;
+  Uri? base;
+  String apiKey;
+  RadarrClient({http.Client? client, this.apiKey = ''})
+    : client = client ?? http.Client();
+
+  void configure(String address, String key) {
+    final value = address.trim();
+    final normalized = value.contains('://') ? value : 'https://$value';
+    final uri = Uri.tryParse(normalized);
+    if (uri == null ||
+        !['http', 'https'].contains(uri.scheme) ||
+        uri.host.isEmpty ||
+        uri.hasQuery ||
+        uri.userInfo.isNotEmpty) {
+      throw const FormatException('Indirizzo Radarr non valido.');
+    }
+    base = uri;
+    apiKey = key.trim();
+  }
+
+  Uri endpoint(String path, [Map<String, String> query = const {}]) {
+    final root = base!;
+    final prefix = root.path.replaceFirst(RegExp(r'/+$'), '');
+    final apiRoot = prefix.toLowerCase().endsWith('/api/v3')
+        ? prefix
+        : '$prefix/api/v3';
+    return root.replace(
+      path: '$apiRoot/$path',
+      queryParameters: query.isEmpty ? null : query,
+    );
+  }
+
+  Map<String, String> get headers => {'X-Api-Key': apiKey};
+
+  Future<http.Response> _request(
+    String path, {
+    String method = 'GET',
+    Map<String, String> query = const {},
+    Map<String, dynamic>? body,
+  }) async {
+    final uri = endpoint(path, query);
+    final response = switch (method) {
+      'POST' => await client
+          .post(uri, headers: {...headers, 'Content-Type': 'application/json'}, body: jsonEncode(body))
+          .timeout(const Duration(seconds: 30)),
+      _ => await client.get(uri, headers: headers).timeout(const Duration(seconds: 30)),
+    };
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        throw Exception('Radarr non ha accettato la chiave API.');
+      }
+      throw Exception('Radarr ha risposto con errore ${response.statusCode}.');
+    }
+    return response;
+  }
+
+  Future<RadarrOptions> testConnection() async {
+    final results = await Future.wait([
+      _request('rootfolder'),
+      _request('qualityprofile'),
+    ]);
+    final folders = array(jsonDecode(results[0].body))
+        .map((value) => RadarrRootFolder.fromJson(object(value)))
+        .where((folder) => folder.path.isNotEmpty)
+        .toList();
+    final profiles = array(jsonDecode(results[1].body))
+        .map((value) => RadarrQualityProfile.fromJson(object(value)))
+        .toList();
+    return RadarrOptions(folders, profiles);
+  }
+
+  Future<bool> addMovie({
+    required String imdbId,
+    required String title,
+    required int year,
+    required String rootFolder,
+    required int qualityProfileId,
+  }) async {
+    if (rootFolder.isEmpty || qualityProfileId <= 0) {
+      throw Exception('Seleziona cartella e profilo qualità nelle impostazioni.');
+    }
+    if (!RegExp(r'^tt[0-9]+$').hasMatch(imdbId)) {
+      throw Exception('Radarr richiede un identificatore IMDb valido.');
+    }
+    final lookup = await _request('movie/lookup', query: {'term': 'imdb:$imdbId'});
+    final candidates = array(jsonDecode(lookup.body)).map(object);
+    final match = candidates.where((candidate) {
+      if (text(candidate['imdbId']) == imdbId) return true;
+      final sameTitle = text(candidate['title']).toLowerCase() == title.toLowerCase();
+      return sameTitle && (year == 0 || (candidate['year'] as num?)?.toInt() == year);
+    }).firstOrNull;
+    if (match == null || match['tmdbId'] is! num) {
+      throw Exception('Radarr non ha trovato una corrispondenza certa per questo film.');
+    }
+    final tmdbId = (match['tmdbId'] as num).toInt();
+    final existing = await _request('movie', query: {'tmdbId': '$tmdbId'});
+    if (array(jsonDecode(existing.body)).isNotEmpty) return false;
+    await _request(
+      'movie',
+      method: 'POST',
+      body: {
+        ...match,
+        'rootFolderPath': rootFolder,
+        'qualityProfileId': qualityProfileId,
+        'monitored': true,
+        'addOptions': {'searchForMovie': true},
+      },
+    );
+    return true;
+  }
+
+  void close() => client.close();
+}
+
+class SonarrClient {
+  final http.Client client;
+  Uri? base;
+  String apiKey;
+  SonarrClient({http.Client? client, this.apiKey = ''})
+    : client = client ?? http.Client();
+
+  void configure(String address, String key) {
+    final value = address.trim();
+    final normalized = value.contains('://') ? value : 'https://$value';
+    final uri = Uri.tryParse(normalized);
+    if (uri == null ||
+        !['http', 'https'].contains(uri.scheme) ||
+        uri.host.isEmpty ||
+        uri.hasQuery ||
+        uri.userInfo.isNotEmpty) {
+      throw const FormatException('Indirizzo Sonarr non valido.');
+    }
+    base = uri;
+    apiKey = key.trim();
+  }
+
+  Uri endpoint(String path, [Map<String, String> query = const {}]) {
+    final root = base!;
+    final prefix = root.path.replaceFirst(RegExp(r'/+$'), '');
+    final apiRoot = prefix.toLowerCase().endsWith('/api/v3')
+        ? prefix
+        : '$prefix/api/v3';
+    return root.replace(
+      path: '$apiRoot/$path',
+      queryParameters: query.isEmpty ? null : query,
+    );
+  }
+
+  Map<String, String> get headers => {'X-Api-Key': apiKey};
+
+  Future<http.Response> _request(
+    String path, {
+    String method = 'GET',
+    Map<String, String> query = const {},
+    Map<String, dynamic>? body,
+  }) async {
+    final uri = endpoint(path, query);
+    final response = switch (method) {
+      'POST' => await client
+          .post(uri, headers: {...headers, 'Content-Type': 'application/json'}, body: jsonEncode(body))
+          .timeout(const Duration(seconds: 30)),
+      _ => await client.get(uri, headers: headers).timeout(const Duration(seconds: 30)),
+    };
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        throw Exception('Sonarr non ha accettato la chiave API.');
+      }
+      throw Exception('Sonarr ha risposto con errore ${response.statusCode}.');
+    }
+    return response;
+  }
+
+  Future<RadarrOptions> testConnection() async {
+    final results = await Future.wait([
+      _request('rootfolder'),
+      _request('qualityprofile'),
+    ]);
+    final folders = array(jsonDecode(results[0].body))
+        .map((value) => RadarrRootFolder.fromJson(object(value)))
+        .where((folder) => folder.path.isNotEmpty)
+        .toList();
+    final profiles = array(jsonDecode(results[1].body))
+        .map((value) => RadarrQualityProfile.fromJson(object(value)))
+        .toList();
+    return RadarrOptions(folders, profiles);
+  }
+
+  Future<bool> addSeries({
+    required String imdbId,
+    required String title,
+    required int year,
+    required String rootFolder,
+    required int qualityProfileId,
+  }) async {
+    if (rootFolder.isEmpty || qualityProfileId <= 0) {
+      throw Exception('Seleziona cartella e profilo qualità nelle impostazioni.');
+    }
+    if (!RegExp(r'^tt[0-9]+$').hasMatch(imdbId)) {
+      throw Exception('Sonarr richiede un identificatore IMDb valido.');
+    }
+    final lookup = await _request('series/lookup', query: {'term': 'imdb:$imdbId'});
+    final candidates = array(jsonDecode(lookup.body)).map(object);
+    final match = candidates.where((candidate) {
+      if (text(candidate['imdbId']) == imdbId) return true;
+      final sameTitle = text(candidate['title']).toLowerCase() == title.toLowerCase();
+      return sameTitle && (year == 0 || (candidate['year'] as num?)?.toInt() == year);
+    }).firstOrNull;
+    if (match == null || (match['tvdbId'] as num?) == null) {
+      throw Exception('Sonarr non ha trovato una corrispondenza certa per questa serie.');
+    }
+    final tvdbId = (match['tvdbId'] as num).toInt();
+    final existing = await _request('series', query: {'tvdbId': '$tvdbId'});
+    if (array(jsonDecode(existing.body)).isNotEmpty) return false;
+    await _request(
+      'series',
+      method: 'POST',
+      body: {
+        ...match,
+        'rootFolderPath': rootFolder,
+        'qualityProfileId': qualityProfileId,
+        'monitored': true,
+        'seasonFolder': true,
+        'addOptions': {'searchForMissingEpisodes': true},
+      },
+    );
+    return true;
+  }
+
+  void close() => client.close();
 }
 
 class CinemaCatalog {
@@ -516,8 +828,9 @@ class CinemaCatalog {
 
   Future<List<LoonaItem>> similar(LoonaItem item) async {
     if (item.genres.isEmpty) return [];
+    final catalog = item.type == 'Series' ? 'series' : 'movie';
     final data = await fetch(
-      'catalog/movie/top/genre=${Uri.encodeComponent(item.genres.first)}.json',
+      'catalog/$catalog/top/genre=${Uri.encodeComponent(item.genres.first)}.json',
     );
     return array(data['metas'])
         .map((m) => LoonaItem.cinema(object(m)))

@@ -11,6 +11,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'catalog.dart';
 import 'release_updates.dart';
 import 'subtitle_timing.dart';
+import 'subtitle_appearance.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 const ink = Color(0xff10121c);
@@ -531,6 +532,17 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                 onPressed: () => checkUpdates(manual: true),
                 icon: const Icon(Icons.system_update_alt),
               ),
+              PopupMenuButton<String>(
+                tooltip: 'Impostazioni cataloghi',
+                onSelected: (value) => value == 'sonarr'
+                    ? showSonarrSettings(context)
+                    : showRadarrSettings(context),
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'radarr', child: Text('Configura Radarr')),
+                  PopupMenuItem(value: 'sonarr', child: Text('Configura Sonarr')),
+                ],
+                icon: const Icon(Icons.movie_edit),
+              ),
               IconButton(
                 tooltip: themeEnabled
                     ? 'Disattiva temi delle serie'
@@ -873,6 +885,468 @@ class TitleTile extends StatelessWidget {
   );
 }
 
+Future<void> showRadarrSettings(BuildContext context) => showDialog<void>(
+  context: context,
+  builder: (_) => const RadarrSettingsDialog(),
+);
+
+Future<void> showSonarrSettings(BuildContext context) => showDialog<void>(
+  context: context,
+  builder: (_) => const SonarrSettingsDialog(),
+);
+
+class RadarrSettingsDialog extends StatefulWidget {
+  const RadarrSettingsDialog({super.key});
+
+  @override
+  State<RadarrSettingsDialog> createState() => _RadarrSettingsDialogState();
+}
+
+class _RadarrSettingsDialogState extends State<RadarrSettingsDialog> {
+  static const secretStorage = FlutterSecureStorage();
+  final address = TextEditingController();
+  final apiKey = TextEditingController();
+  final client = RadarrClient();
+  RadarrOptions? options;
+  String rootFolder = '', profileId = '', status = '';
+  bool busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  Future<void> load() async {
+    final prefs = await SharedPreferences.getInstance();
+    address.text = prefs.getString('radarrAddress') ?? '';
+    apiKey.text = await secretStorage.read(key: 'radarr.apiKey') ?? '';
+    rootFolder = prefs.getString('radarrRootFolder') ?? '';
+    profileId = prefs.getString('radarrQualityProfileId') ?? '';
+    if (address.text.isNotEmpty && apiKey.text.isNotEmpty) await connect();
+  }
+
+  Future<void> connect() async {
+    setState(() {
+      busy = true;
+      status = '';
+    });
+    try {
+      client.configure(address.text, apiKey.text);
+      final result = await client.testConnection();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('radarrAddress', address.text.trim());
+      await secretStorage.write(key: 'radarr.apiKey', value: apiKey.text.trim());
+      if (!result.folders.any((folder) => folder.path == rootFolder) &&
+          result.folders.isNotEmpty) {
+        rootFolder = result.folders.first.path;
+      }
+      if (!result.profiles.any((profile) => '${profile.id}' == profileId) &&
+          result.profiles.isNotEmpty) {
+        profileId = '${result.profiles.first.id}';
+      }
+      await prefs.setString('radarrRootFolder', rootFolder);
+      await prefs.setString('radarrQualityProfileId', profileId);
+      if (!mounted) return;
+      setState(() {
+        options = result;
+        status = result.folders.isEmpty || result.profiles.isEmpty
+            ? 'Collegato, ma Radarr non ha cartelle o profili disponibili.'
+            : 'Collegamento riuscito.';
+      });
+    } catch (error) {
+      if (mounted) setState(() => status = error.toString());
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> saveSelection() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('radarrRootFolder', rootFolder);
+    await prefs.setString('radarrQualityProfileId', profileId);
+  }
+
+  @override
+  void dispose() {
+    address.dispose();
+    apiKey.dispose();
+    client.close();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Radarr'),
+    content: SizedBox(
+      width: 460,
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Indirizzo e chiave API di Radarr'),
+            const SizedBox(height: 12),
+            TextField(
+              controller: address,
+              decoration: const InputDecoration(labelText: 'Indirizzo Radarr'),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: apiKey,
+              obscureText: true,
+              decoration: const InputDecoration(labelText: 'Chiave API'),
+            ),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: busy ? null : connect,
+              icon: busy
+                  ? const SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.link),
+              label: Text(busy ? 'Verifica…' : 'Verifica collegamento'),
+            ),
+            if (options case final available?) ...[
+              const SizedBox(height: 16),
+              DropdownButtonFormField<String>(
+                value: available.folders.any((folder) => folder.path == rootFolder)
+                    ? rootFolder
+                    : null,
+                decoration: const InputDecoration(labelText: 'Cartella film'),
+                items: [
+                  for (final folder in available.folders)
+                    DropdownMenuItem(value: folder.path, child: Text(folder.path)),
+                ],
+                onChanged: (value) {
+                  if (value != null) setState(() => rootFolder = value);
+                  unawaited(saveSelection());
+                },
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
+                value: available.profiles.any((profile) => '${profile.id}' == profileId)
+                    ? profileId
+                    : null,
+                decoration: const InputDecoration(labelText: 'Profilo qualità'),
+                items: [
+                  for (final profile in available.profiles)
+                    DropdownMenuItem(value: '${profile.id}', child: Text(profile.name)),
+                ],
+                onChanged: (value) {
+                  if (value != null) setState(() => profileId = value);
+                  unawaited(saveSelection());
+                },
+              ),
+            ],
+            if (status.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(status, style: Theme.of(context).textTheme.bodySmall),
+            ],
+          ],
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Chiudi'),
+      ),
+    ],
+  );
+}
+
+class RadarrAddButton extends StatefulWidget {
+  final LoonaItem item;
+  const RadarrAddButton({super.key, required this.item});
+
+  @override
+  State<RadarrAddButton> createState() => _RadarrAddButtonState();
+}
+
+class _RadarrAddButtonState extends State<RadarrAddButton> {
+  static const secretStorage = FlutterSecureStorage();
+  bool busy = false;
+
+  Future<void> add() async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = await secretStorage.read(key: 'radarr.apiKey') ?? '';
+    final address = prefs.getString('radarrAddress') ?? '';
+    final root = prefs.getString('radarrRootFolder') ?? '';
+    final profile = int.tryParse(prefs.getString('radarrQualityProfileId') ?? '');
+    if (address.isEmpty || key.isEmpty || root.isEmpty || profile == null) {
+      await showRadarrSettings(context);
+      return;
+    }
+    setState(() => busy = true);
+    final client = RadarrClient(apiKey: key);
+    try {
+      client.configure(address, key);
+      final added = await client.addMovie(
+        imdbId: widget.item.imdb,
+        title: widget.item.title,
+        year: widget.item.year,
+        rootFolder: root,
+        qualityProfileId: profile,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(added ? 'Film aggiunto a Radarr.' : 'Il film è già presente in Radarr.'),
+        ),
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(error.toString())),
+        );
+      }
+    } finally {
+      client.close();
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FilledButton.icon(
+    onPressed: busy ? null : add,
+    icon: busy
+        ? const SizedBox.square(
+            dimension: 18,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          )
+        : const Icon(Icons.add),
+    label: Text(busy ? 'Invio a Radarr…' : 'Aggiungi a Radarr'),
+  );
+}
+
+class SonarrSettingsDialog extends StatefulWidget {
+  const SonarrSettingsDialog({super.key});
+
+  @override
+  State<SonarrSettingsDialog> createState() => _SonarrSettingsDialogState();
+}
+
+class _SonarrSettingsDialogState extends State<SonarrSettingsDialog> {
+  static const secretStorage = FlutterSecureStorage();
+  final address = TextEditingController();
+  final apiKey = TextEditingController();
+  final client = SonarrClient();
+  RadarrOptions? options;
+  String rootFolder = '', profileId = '', status = '';
+  bool busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  Future<void> load() async {
+    final prefs = await SharedPreferences.getInstance();
+    address.text = prefs.getString('sonarrAddress') ?? '';
+    apiKey.text = await secretStorage.read(key: 'sonarr.apiKey') ?? '';
+    rootFolder = prefs.getString('sonarrRootFolder') ?? '';
+    profileId = prefs.getString('sonarrQualityProfileId') ?? '';
+    if (address.text.isNotEmpty && apiKey.text.isNotEmpty) await connect();
+  }
+
+  Future<void> connect() async {
+    setState(() {
+      busy = true;
+      status = '';
+    });
+    try {
+      client.configure(address.text, apiKey.text);
+      final result = await client.testConnection();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('sonarrAddress', address.text.trim());
+      await secretStorage.write(key: 'sonarr.apiKey', value: apiKey.text.trim());
+      if (!result.folders.any((folder) => folder.path == rootFolder) &&
+          result.folders.isNotEmpty) {
+        rootFolder = result.folders.first.path;
+      }
+      if (!result.profiles.any((profile) => '${profile.id}' == profileId) &&
+          result.profiles.isNotEmpty) {
+        profileId = '${result.profiles.first.id}';
+      }
+      await prefs.setString('sonarrRootFolder', rootFolder);
+      await prefs.setString('sonarrQualityProfileId', profileId);
+      if (!mounted) return;
+      setState(() {
+        options = result;
+        status = result.folders.isEmpty || result.profiles.isEmpty
+            ? 'Collegato, ma Sonarr non ha cartelle o profili disponibili.'
+            : 'Collegamento riuscito.';
+      });
+    } catch (error) {
+      if (mounted) setState(() => status = error.toString());
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> saveSelection() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('sonarrRootFolder', rootFolder);
+    await prefs.setString('sonarrQualityProfileId', profileId);
+  }
+
+  @override
+  void dispose() {
+    address.dispose();
+    apiKey.dispose();
+    client.close();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Sonarr'),
+    content: SizedBox(
+      width: 460,
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Indirizzo e chiave API di Sonarr'),
+            const SizedBox(height: 12),
+            TextField(
+              controller: address,
+              decoration: const InputDecoration(labelText: 'Indirizzo Sonarr'),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: apiKey,
+              obscureText: true,
+              decoration: const InputDecoration(labelText: 'Chiave API'),
+            ),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: busy ? null : connect,
+              icon: busy
+                  ? const SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.link),
+              label: Text(busy ? 'Verifica…' : 'Verifica collegamento'),
+            ),
+            if (options case final available?) ...[
+              const SizedBox(height: 16),
+              DropdownButtonFormField<String>(
+                value: available.folders.any((folder) => folder.path == rootFolder)
+                    ? rootFolder
+                    : null,
+                decoration: const InputDecoration(labelText: 'Cartella serie'),
+                items: [
+                  for (final folder in available.folders)
+                    DropdownMenuItem(value: folder.path, child: Text(folder.path)),
+                ],
+                onChanged: (value) {
+                  if (value != null) setState(() => rootFolder = value);
+                  unawaited(saveSelection());
+                },
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
+                value: available.profiles.any((profile) => '${profile.id}' == profileId)
+                    ? profileId
+                    : null,
+                decoration: const InputDecoration(labelText: 'Profilo qualità'),
+                items: [
+                  for (final profile in available.profiles)
+                    DropdownMenuItem(value: '${profile.id}', child: Text(profile.name)),
+                ],
+                onChanged: (value) {
+                  if (value != null) setState(() => profileId = value);
+                  unawaited(saveSelection());
+                },
+              ),
+            ],
+            if (status.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(status, style: Theme.of(context).textTheme.bodySmall),
+            ],
+          ],
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Chiudi'),
+      ),
+    ],
+  );
+}
+
+class SonarrAddButton extends StatefulWidget {
+  final LoonaItem item;
+  const SonarrAddButton({super.key, required this.item});
+
+  @override
+  State<SonarrAddButton> createState() => _SonarrAddButtonState();
+}
+
+class _SonarrAddButtonState extends State<SonarrAddButton> {
+  static const secretStorage = FlutterSecureStorage();
+  bool busy = false;
+
+  Future<void> add() async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = await secretStorage.read(key: 'sonarr.apiKey') ?? '';
+    final address = prefs.getString('sonarrAddress') ?? '';
+    final root = prefs.getString('sonarrRootFolder') ?? '';
+    final profile = int.tryParse(prefs.getString('sonarrQualityProfileId') ?? '');
+    if (address.isEmpty || key.isEmpty || root.isEmpty || profile == null) {
+      await showSonarrSettings(context);
+      return;
+    }
+    setState(() => busy = true);
+    final client = SonarrClient(apiKey: key);
+    try {
+      client.configure(address, key);
+      final added = await client.addSeries(
+        imdbId: widget.item.imdb,
+        title: widget.item.title,
+        year: widget.item.year,
+        rootFolder: root,
+        qualityProfileId: profile,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(added ? 'Serie aggiunta a Sonarr.' : 'La serie è già presente in Sonarr.'),
+        ),
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(error.toString())),
+        );
+      }
+    } finally {
+      client.close();
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FilledButton.icon(
+    onPressed: busy ? null : add,
+    icon: busy
+        ? const SizedBox.square(
+            dimension: 18,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          )
+        : const Icon(Icons.add),
+    label: Text(busy ? 'Invio a Sonarr…' : 'Aggiungi a Sonarr'),
+  );
+}
+
 class DetailPage extends StatefulWidget {
   final LoonaItem item;
   final EmbyClient emby;
@@ -993,7 +1467,7 @@ class _DetailPageState extends State<DetailPage>
           if (externalLogo?.hasScheme != true) externalLogo = null;
         }
       });
-      if (external != null && item.type == 'Movie') {
+      if (external != null && ['Movie', 'Series'].contains(item.type)) {
         final title = external;
         await Future.wait([
           () async {
@@ -1002,12 +1476,13 @@ class _DetailPageState extends State<DetailPage>
               if (mounted) setState(() => similar = result);
             } catch (_) {}
           }(),
-          () async {
-            try {
-              final result = await cinema.directed(title.directors, title.id);
-              if (mounted) setState(() => directed = result);
-            } catch (_) {}
-          }(),
+          if (item.type == 'Movie')
+            () async {
+              try {
+                final result = await cinema.directed(title.directors, title.id);
+                if (mounted) setState(() => directed = result);
+              } catch (_) {}
+            }(),
         ]);
       }
     } catch (_) {
@@ -1150,6 +1625,14 @@ class _DetailPageState extends State<DetailPage>
                                 ),
                               ),
                             ),
+                          if (item.external && item.type == 'Movie') ...[
+                            const SizedBox(height: 12),
+                            RadarrAddButton(item: item),
+                          ],
+                          if (item.external && item.type == 'Series') ...[
+                            const SizedBox(height: 12),
+                            SonarrAddButton(item: item),
+                          ],
                         ],
                       ),
                     ),
@@ -1228,7 +1711,7 @@ class _DetailPageState extends State<DetailPage>
                   if (similar.isNotEmpty) ...[
                     const SizedBox(height: 24),
                     const Text(
-                      'Film simili',
+                      item.type == 'Series' ? 'Serie simili' : 'Film simili',
                       style: TextStyle(
                         fontSize: 23,
                         fontWeight: FontWeight.bold,
@@ -1467,6 +1950,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   bool retried = false, recovering = false, controls = true;
   bool passthrough = false;
   int subtitleDelay = 0;
+  SubtitleAppearance subtitleAppearance = const SubtitleAppearance();
   Timer? hideTimer;
   String error = '';
   void reveal({bool focusPlay = false}) {
@@ -1539,6 +2023,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
     try {
       final prefs = await SharedPreferences.getInstance();
       subtitleDelay = clampSubtitleDelay(prefs.getInt('subtitleDelayMs') ?? 0);
+      if (mounted) {
+        setState(() => subtitleAppearance = SubtitleAppearance.load(prefs));
+      }
       final native = player.platform;
       if (native is NativePlayer) {
         for (final (property, value) in [
@@ -1637,79 +2124,189 @@ class _PlaybackPageState extends State<PlaybackPage> {
     super.dispose();
   }
 
+  Widget trackLabel(String label, bool selected) => Row(
+    children: [
+      SizedBox(
+        width: 24,
+        child: selected ? const Icon(Icons.check, color: accent) : null,
+      ),
+      const SizedBox(width: 8),
+      Expanded(child: Text(label)),
+      if (selected)
+        const Text('Attivo', style: TextStyle(color: accent, fontSize: 12)),
+    ],
+  );
+
+  int? selectedServerAudio;
+
+  Future<void> switchServerAudio(int index) async {
+    if (plan == null || selectedServerAudio == index) return;
+    final previous = plan!;
+    final at = player.state.position;
+    final wasPlaying = player.state.playing;
+    final next = await widget.emby.playback(
+      widget.item,
+      television: widget.tv,
+      audioIndex: index,
+      sourceId: previous.sourceId,
+    );
+    await player.open(
+      Media(next.url.toString(), httpHeaders: widget.emby.headers, start: at),
+      play: wasPlaying,
+    );
+    if (!mounted) return;
+    setState(() {
+      plan = next;
+      selectedServerAudio = index;
+    });
+  }
+
   Future<void> tracks(bool audio) async {
     dialogOpen = true;
     hideTimer?.cancel();
-    final tracks = player.state.tracks;
     try {
       final action = await showDialog<String>(
         context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: Text(audio ? 'Traccia audio' : 'Sottotitoli'),
-          content: SizedBox(
-            width: 440,
-            height: 320,
-            child: ListView(
-              children: [
-                if (!audio)
-                  FocusTile(
-                    autofocus: true,
-                    onTap: () {
-                      player.setSubtitleTrack(SubtitleTrack.no());
-                      Navigator.pop(dialogContext);
-                    },
-                    child: const Text('Disattivati'),
+        builder: (dialogContext) => StreamBuilder<Track>(
+          stream: player.stream.track,
+          initialData: player.state.track,
+          builder: (context, snapshot) {
+            final selected = snapshot.data ?? player.state.track;
+            final tracks = player.state.tracks;
+            final serverTracks =
+                plan?.audioTracks ?? const <ServerAudioTrack>[];
+            final useServer =
+                audio &&
+                plan?.method != 'DirectPlay' &&
+                serverTracks.length > 1;
+            return AlertDialog(
+              title: Text(audio ? 'Traccia audio' : 'Sottotitoli'),
+              content: SizedBox(
+                width: 440,
+                height: 320,
+                child: ListView(
+                  children: [
+                    if (!audio)
+                      FocusTile(
+                        autofocus: true,
+                        selected: selected.subtitle.id == 'no',
+                        onTap: () async {
+                          await player.setSubtitleTrack(SubtitleTrack.no());
+                          if (dialogContext.mounted) {
+                            Navigator.pop(dialogContext);
+                          }
+                        },
+                        child: trackLabel(
+                          'Disattivati',
+                          selected.subtitle.id == 'no',
+                        ),
+                      ),
+                    if (useServer)
+                      for (final t in serverTracks)
+                        FocusTile(
+                          selected:
+                              (selectedServerAudio ??
+                                  serverTracks
+                                      .where((s) => s.isDefault)
+                                      .firstOrNull
+                                      ?.index ??
+                                  serverTracks.first.index) ==
+                              t.index,
+                          onTap: () async {
+                            Navigator.pop(dialogContext);
+                            try {
+                              await switchServerAudio(t.index);
+                            } catch (e) {
+                              if (mounted) {
+                                ScaffoldMessenger.of(this.context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      'Cambio audio non riuscito: $e',
+                                    ),
+                                  ),
+                                );
+                              }
+                            }
+                          },
+                          child: trackLabel(
+                            t.label.isEmpty ? 'Audio ${t.index}' : t.label,
+                            (selectedServerAudio ??
+                                    serverTracks
+                                        .where((s) => s.isDefault)
+                                        .firstOrNull
+                                        ?.index ??
+                                    serverTracks.first.index) ==
+                                t.index,
+                          ),
+                        )
+                    else if (audio)
+                      for (final (index, t) in tracks.audio.indexed)
+                        FocusTile(
+                          autofocus: index == 0,
+                          selected: selected.audio.id == t.id,
+                          onTap: () async {
+                            await player.setAudioTrack(t);
+                            if (dialogContext.mounted) {
+                              Navigator.pop(dialogContext);
+                            }
+                          },
+                          child: trackLabel(
+                            [t.title, t.language, t.codec, t.id]
+                                .whereType<String>()
+                                .where((s) => s.isNotEmpty)
+                                .join(' · '),
+                            selected.audio.id == t.id,
+                          ),
+                        )
+                    else
+                      for (final t in tracks.subtitle.where(
+                        (t) => t.id != 'no',
+                      ))
+                        FocusTile(
+                          selected: selected.subtitle.id == t.id,
+                          onTap: () async {
+                            await player.setSubtitleTrack(t);
+                            if (dialogContext.mounted) {
+                              Navigator.pop(dialogContext);
+                            }
+                          },
+                          child: trackLabel(
+                            [t.title, t.language, t.id]
+                                .whereType<String>()
+                                .where((s) => s.isNotEmpty)
+                                .join(' · '),
+                            selected.subtitle.id == t.id,
+                          ),
+                        ),
+                  ],
+                ),
+              ),
+              actions: [
+                if (!audio) ...[
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext, 'style'),
+                    child: const Text('Aspetto'),
                   ),
-                if (audio)
-                  for (final (index, t) in tracks.audio.indexed)
-                    FocusTile(
-                      autofocus: index == 0,
-                      onTap: () {
-                        player.setAudioTrack(t);
-                        Navigator.pop(dialogContext);
-                      },
-                      child: Text(
-                        [t.title, t.language, t.codec, t.id]
-                            .whereType<String>()
-                            .where((s) => s.isNotEmpty)
-                            .join(' · '),
-                      ),
-                    )
-                else
-                  for (final t in tracks.subtitle.where((t) => t.id != 'no'))
-                    FocusTile(
-                      onTap: () {
-                        player.setSubtitleTrack(t);
-                        Navigator.pop(dialogContext);
-                      },
-                      child: Text(
-                        [t.title, t.language, t.id]
-                            .whereType<String>()
-                            .where((s) => s.isNotEmpty)
-                            .join(' · '),
-                      ),
-                    ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext, 'sync'),
+                    child: const Text('Sincronizza'),
+                  ),
+                ],
+                if (!audio && plan != null && widget.item.id.isNotEmpty)
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext, 'online'),
+                    child: const Text('Cerca online'),
+                  ),
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext),
+                  child: const Text('Chiudi'),
+                ),
               ],
-            ),
-          ),
-          actions: [
-            if (!audio)
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext, 'sync'),
-                child: const Text('Sincronizza'),
-              ),
-            if (!audio && plan != null && widget.item.id.isNotEmpty)
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext, 'online'),
-                child: const Text('Cerca online'),
-              ),
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Chiudi'),
-            ),
-          ],
+            );
+          },
         ),
       );
+      if (action == 'style' && mounted) await subtitleStyleDialog();
       if (action == 'sync' && mounted) {
         await subtitleSync();
       }
@@ -1732,6 +2329,96 @@ class _PlaybackPageState extends State<PlaybackPage> {
       dialogOpen = false;
       reveal();
     }
+  }
+
+  Future<void> subtitleStyleDialog() async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, refresh) {
+          void change(SubtitleAppearance value) {
+            setState(() => subtitleAppearance = value);
+            refresh(() {});
+            unawaited(value.save());
+          }
+
+          final style = subtitleAppearance;
+          return AlertDialog(
+            title: const Text('Aspetto sottotitoli'),
+            content: SizedBox(
+              width: 440,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('Dimensione · ${style.size.round()}'),
+                    Slider(
+                      value: style.size,
+                      min: 14,
+                      max: 48,
+                      divisions: 34,
+                      onChanged: (v) => change(style.copy(size: v)),
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        for (final color in SubtitleAppearance.colors.keys)
+                          ChoiceChip(
+                            label: Text(SubtitleAppearance.names[color]!),
+                            selected: style.color == color,
+                            onSelected: (_) => change(style.copy(color: color)),
+                          ),
+                      ],
+                    ),
+                    Text('Sfondo · ${(style.background * 100).round()}%'),
+                    Slider(
+                      value: style.background,
+                      min: 0,
+                      max: 1,
+                      divisions: 20,
+                      onChanged: (v) => change(style.copy(background: v)),
+                    ),
+                    SwitchListTile(
+                      title: const Text('Contorno'),
+                      value: style.outline,
+                      onChanged: (v) => change(style.copy(outline: v)),
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        for (final (label, position) in [
+                          ('Bassa', .08),
+                          ('Media', .18),
+                          ('Alta', .30),
+                        ])
+                          ChoiceChip(
+                            label: Text(label),
+                            selected: style.position == position,
+                            onSelected: (_) =>
+                                change(style.copy(position: position)),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Text('Anteprima sottotitoli', style: style.textStyle),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => change(const SubtitleAppearance()),
+                child: const Text('Ripristina'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Chiudi'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
   }
 
   Future<void> setSubtitleDelay(int value) async {
@@ -1856,6 +2543,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
             controls: NoVideoControls,
             fit: BoxFit.contain,
             filterQuality: FilterQuality.high,
+            subtitleViewConfiguration: subtitleAppearance.view(
+              MediaQuery.sizeOf(context).height,
+            ),
           ),
           Positioned.fill(
             child: GestureDetector(

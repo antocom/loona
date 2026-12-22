@@ -64,6 +64,7 @@ struct PlayerScreen: View {
     @State private var volumeEditing = false
     @State private var subtitleSearchVisible = false
     @State private var subtitleSyncVisible = false
+    @State private var subtitleStyleVisible = false
 
     private func reveal() {
         controlsVisible = true
@@ -134,6 +135,18 @@ struct PlayerScreen: View {
                     }.padding(12).background(LoonaStyle.panel, in: Capsule())
                 }.padding(.bottom, 160)
             }
+            if subtitleStyleVisible {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack {
+                        Text("Aspetto sottotitoli").font(.title2.bold())
+                        Spacer()
+                        Button("Chiudi") { subtitleStyleVisible = false; reveal() }
+                    }
+                    SubtitleAppearanceControls()
+                }
+                .padding(24).frame(maxWidth: 440)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+            }
             if subtitleSyncVisible {
                 SubtitleSyncPanel(store: store) {
                     subtitleSyncVisible = false
@@ -157,7 +170,7 @@ struct PlayerScreen: View {
         .onExitCommand(perform: close)
         .task(id: activity) {
             do { try await Task.sleep(nanoseconds: 3_500_000_000) } catch { return }
-            if store.playbackPhase == .playing && !scrubbing && !volumeEditing && !subtitleSearchVisible && !subtitleSyncVisible { controlsVisible = false }
+            if store.playbackPhase == .playing && !scrubbing && !volumeEditing && !subtitleSearchVisible && !subtitleSyncVisible && !subtitleStyleVisible { controlsVisible = false }
         }
         .task(id: "\(store.playbackAttempt)|\(store.playbackPhase)") {
             guard store.playbackPhase == .loading else { return }
@@ -229,6 +242,10 @@ struct PlayerScreen: View {
                        in: 0...1, onEditingChanged: { volumeEditing = $0; reveal() })
                     .frame(width: 80).tint(LoonaStyle.accent).accessibilityLabel("Volume")
                 Menu {
+                    if let current = store.audioTracks.first(where: { $0.id == store.audioSelection }) {
+                        Text("Attivo: " + current.name)
+                        Divider()
+                    }
                     if store.audioTracks.isEmpty { Text("Nessuna traccia audio disponibile") }
                     ForEach(store.audioTracks) { track in
                         Button {
@@ -245,6 +262,10 @@ struct PlayerScreen: View {
                         .background(.white.opacity(0.10), in: Capsule())
                 }.menuStyle(.borderlessButton).fixedSize()
                 Menu {
+                    if let current = store.subtitleTracks.first(where: { $0.id == store.subtitleSelection }) {
+                        Text("Attivo: " + current.name)
+                        Divider()
+                    }
                     Button {
                         store.selectSubtitle(nil)
                         reveal()
@@ -265,6 +286,7 @@ struct PlayerScreen: View {
                     }
                     if let name = store.externalSubtitleName { Label(name, systemImage: "checkmark") }
                     Divider()
+                    Button("Aspetto sottotitoli…") { subtitleStyleVisible = true; reveal() }
                     Button("Sincronizza sottotitoli…") {
                         subtitleSyncVisible = true
                         reveal()
@@ -297,22 +319,22 @@ struct PlayerScreen: View {
 private struct SubtitleOverlay: View {
     @ObservedObject var store: AppStore
     let controlsVisible: Bool
+    @AppStorage("subtitlePosition") private var position = 0.08
 
     var body: some View {
         if store.hasSubtitleOverlay {
           TimelineView(.animation(minimumInterval: 1.0 / 60, paused: store.playbackPhase != .playing)) { _ in
             let time = store.player?.currentTime().seconds ?? store.playbackTime
             if time.isFinite, let text = store.subtitleText(at: time) {
-                VStack {
-                    Spacer()
-                    Text(text)
-                        .font(.system(size: 24, weight: .semibold))
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 6))
+                GeometryReader { geometry in
+                    VStack {
+                        Spacer()
+                        StyledSubtitleText(text: text)
+                            .padding(.bottom, max(geometry.size.height * position, controlsVisible ? 145 : 24))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 40)
                 }
-                .padding(.horizontal, 40).padding(.bottom, controlsVisible ? 145 : 36)
             }
           }
         }

@@ -394,6 +394,9 @@ struct LoonaPreferences: View {
             }
             } else if tab == 1 {
             VStack(alignment: .leading, spacing: 16) {
+                Text("Aspetto sottotitoli").font(.system(size: 24, weight: .bold)).foregroundStyle(LoonaStyle.text)
+                SubtitleAppearanceControls()
+                Divider()
                 Text("Temi delle serie").font(.system(size: 24, weight: .bold)).foregroundStyle(LoonaStyle.text)
                 Toggle("Riproduci il tema nel dettaglio della serie", isOn: $themeEnabled)
                 Text("Il tema viene riprodotto quando è disponibile sul server Emby.")

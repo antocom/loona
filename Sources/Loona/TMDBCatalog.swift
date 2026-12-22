@@ -46,6 +46,11 @@ struct TMDBCredits: Decodable {
     var crew: [TMDBPerson]?
 }
 
+struct TMDBExternalIDs: Decodable {
+    var imdb_id: String?
+    var tvdb_id: Int?
+}
+
 struct TMDBPage<T: Decodable>: Decodable {
     let results: [T]
     var total_pages: Int?
@@ -65,6 +70,7 @@ struct TMDBMovieDetails: Decodable {
     var credits: TMDBCredits?
     var similar: TMDBPage<TMDBTitle>?
     var recommendations: TMDBPage<TMDBTitle>?
+    var external_ids: TMDBExternalIDs?
 
     func titleItem(kind: String) -> TMDBTitle {
         TMDBTitle(id: id, title: title, name: name, original_title: original_title,
@@ -132,7 +138,7 @@ enum TMDBCatalog {
 
     static func details(_ title: TMDBTitle, key: String) async throws -> TMDBMovieDetails {
         try await get("\(title.kind)/\(title.id)", key: key,
-                      query: localized([URLQueryItem(name: "append_to_response", value: "credits,similar,recommendations")]))
+                      query: localized([URLQueryItem(name: "append_to_response", value: "credits,similar,recommendations,external_ids")]))
     }
 
     static func credits(_ person: TMDBPerson, key: String) async throws -> TMDBCombinedCredits {
@@ -354,6 +360,15 @@ struct TMDBTitlePage: View {
                         DetailRating(label: "TMDB", value: String(format: "%.1f / 10", rating), color: .yellow)
                     }
                     InlineLink("Apri su TMDB ↗", destination: title.link).font(.system(size: 14, weight: .semibold))
+                    if title.kind == "movie" {
+                        RadarrAddButton(candidate: RadarrMovieCandidate(title: title.displayName,
+                                                                       year: Int(title.year), tmdbID: title.id, imdbID: nil))
+                    } else if let ids = enrichment?.details.external_ids,
+                              ids.tvdb_id != nil || ids.imdb_id != nil {
+                        SonarrAddButton(candidate: SonarrSeriesCandidate(title: title.displayName,
+                                                                        year: Int(title.year), tvdbID: ids.tvdb_id,
+                                                                        imdbID: ids.imdb_id))
+                    }
                 }.padding(26)
             }.frame(height: 340).clipShape(RoundedRectangle(cornerRadius: 20))
             Text("Titolo del catalogo esterno").font(.caption).foregroundStyle(LoonaStyle.muted)
@@ -402,6 +417,14 @@ struct IMDbTitlePage: View {
                     DetailRating(label: "IMDb", value: title.rating + " / 10", color: .yellow)
                 }
                 InlineLink("Apri su IMDb ↗", destination: title.link)
+                if ["movie", "tvMovie"].contains(title.type) {
+                    RadarrAddButton(candidate: RadarrMovieCandidate(title: title.title,
+                                                                   year: Int(title.year), tmdbID: nil, imdbID: title.id))
+                } else if ["tvSeries", "tvMiniSeries"].contains(title.type) {
+                    SonarrAddButton(candidate: SonarrSeriesCandidate(title: title.title,
+                                                                    year: Int(title.year), tvdbID: nil,
+                                                                    imdbID: title.id))
+                }
             }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
                 .background(LoonaStyle.panel, in: RoundedRectangle(cornerRadius: 20))
             CatalogShelves(cast: imdb.cast(title.id).map { .imdb($0) },

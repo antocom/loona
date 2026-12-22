@@ -96,7 +96,7 @@ actor CinemetaCatalog {
 
     func similar(to title: CinemaTitle) async throws -> [CinemaTitle] {
         guard let genre = (title.genres ?? title.genre)?.first else { return [] }
-        let response: CatalogResponse = try await get("catalog/movie/top/genre=\(encode(genre)).json")
+        let response: CatalogResponse = try await get("catalog/\(title.kind)/top/genre=\(encode(genre)).json")
         return Array(response.metas.filter { $0.id != title.id }.prefix(24))
     }
 
@@ -205,6 +205,14 @@ struct CinemaTitlePage: View {
                 DetailEyebrow(text: "CATALOGO CINEMETA")
                 CatalogLogoTitle(title: displayed.name, logoURL: displayed.logoURL)
                 Text(displayed.year).foregroundStyle(LoonaStyle.muted)
+                if displayed.kind == "movie" {
+                    RadarrAddButton(candidate: RadarrMovieCandidate(title: displayed.name,
+                                                                   year: Int(displayed.year), tmdbID: nil, imdbID: displayed.id))
+                } else {
+                    SonarrAddButton(candidate: SonarrSeriesCandidate(title: displayed.name,
+                                                                    year: Int(displayed.year), tvdbID: nil,
+                                                                    imdbID: displayed.id))
+                }
             }.frame(minHeight: 300, alignment: .bottomLeading)
             if let description = displayed.description, !description.isEmpty {
                 Text(description).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)

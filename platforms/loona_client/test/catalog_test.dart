@@ -114,6 +114,168 @@ void main() {
       television: true,
     );
   });
+  test('Radarr lookup adds a movie with selected options', () async {
+    final client = RadarrClient(
+      apiKey: 'secret',
+      client: MockClient((request) async {
+        expect(request.headers['X-Api-Key'], 'secret');
+        if (request.url.path == '/api/v3/movie/lookup') {
+          expect(request.url.queryParameters['term'], 'imdb:tt1234567');
+          return http.Response(
+            jsonEncode([
+              {'tmdbId': 42, 'imdbId': 'tt1234567', 'title': 'Film', 'year': 2024},
+            ]),
+            200,
+          );
+        }
+        if (request.url.path == '/api/v3/movie' && request.method == 'GET') {
+          return http.Response('[]', 200);
+        }
+        if (request.url.path == '/api/v3/movie' && request.method == 'POST') {
+          final body = jsonDecode(request.body) as Map;
+          expect(body['rootFolderPath'], '/movies');
+          expect(body['qualityProfileId'], 3);
+          expect((body['addOptions'] as Map)['searchForMovie'], true);
+          return http.Response('{"id":1}', 200);
+        }
+        return http.Response('Unexpected request', 500);
+      }),
+    );
+    client.configure('https://radarr.example', 'secret');
+    expect(
+      await client.addMovie(
+        imdbId: 'tt1234567',
+        title: 'Film',
+        year: 2024,
+        rootFolder: '/movies',
+        qualityProfileId: 3,
+      ),
+      isTrue,
+    );
+    client.close();
+  });
+  test('Radarr does not POST an existing movie', () async {
+    final client = RadarrClient(
+      client: MockClient((request) async {
+        if (request.url.path == '/api/v3/movie/lookup') {
+          return http.Response(
+            '[{"tmdbId":42,"imdbId":"tt1234567","title":"Film","year":2024}]',
+            200,
+          );
+        }
+        if (request.url.path == '/api/v3/movie') {
+          return http.Response('[{"id":9,"tmdbId":42}]', 200);
+        }
+        fail('Existing movies must not be posted.');
+      }),
+    );
+    client.configure('https://radarr.example', 'secret');
+    expect(
+      await client.addMovie(
+        imdbId: 'tt1234567',
+        title: 'Film',
+        year: 2024,
+        rootFolder: '/movies',
+        qualityProfileId: 3,
+      ),
+      isFalse,
+    );
+    client.close();
+  });
+  test('Sonarr lookup adds a series and searches missing episodes', () async {
+    final client = SonarrClient(
+      apiKey: 'secret',
+      client: MockClient((request) async {
+        expect(request.headers['X-Api-Key'], 'secret');
+        if (request.url.path == '/api/v3/series/lookup') {
+          expect(request.url.queryParameters['term'], 'imdb:tt7654321');
+          return http.Response(
+            '[{"tvdbId":765,"imdbId":"tt7654321","title":"Serie","year":2024}]',
+            200,
+          );
+        }
+        if (request.url.path == '/api/v3/series' && request.method == 'GET') {
+          expect(request.url.queryParameters['tvdbId'], '765');
+          return http.Response('[]', 200);
+        }
+        if (request.url.path == '/api/v3/series' && request.method == 'POST') {
+          final body = jsonDecode(request.body) as Map;
+          expect(body['rootFolderPath'], '/tv');
+          expect(body['qualityProfileId'], 2);
+          expect(body['seasonFolder'], true);
+          expect((body['addOptions'] as Map)['searchForMissingEpisodes'], true);
+          return http.Response('{"id":1}', 200);
+        }
+        return http.Response('Unexpected request', 500);
+      }),
+    );
+    client.configure('https://sonarr.example', 'secret');
+    expect(
+      await client.addSeries(
+        imdbId: 'tt7654321',
+        title: 'Serie',
+        year: 2024,
+        rootFolder: '/tv',
+        qualityProfileId: 2,
+      ),
+      isTrue,
+    );
+    client.close();
+  });
+  test('Sonarr does not POST an existing series', () async {
+    final client = SonarrClient(
+      client: MockClient((request) async {
+        if (request.url.path == '/api/v3/series/lookup') {
+          return http.Response(
+            '[{"tvdbId":765,"imdbId":"tt7654321","title":"Serie","year":2024}]',
+            200,
+          );
+        }
+        if (request.url.path == '/api/v3/series') {
+          return http.Response('[{"id":9,"tvdbId":765}]', 200);
+        }
+        fail('Existing series must not be posted.');
+      }),
+    );
+    client.configure('https://sonarr.example', 'secret');
+    expect(
+      await client.addSeries(
+        imdbId: 'tt7654321',
+        title: 'Serie',
+        year: 2024,
+        rootFolder: '/tv',
+        qualityProfileId: 2,
+      ),
+      isFalse,
+    );
+    client.close();
+  });
+  test('Similar series use the series catalog endpoint', () async {
+    final client = CinemaCatalog(
+      MockClient((request) async {
+        expect(request.url.path, '/catalog/series/top/genre=Drama.json');
+        return http.Response(
+          jsonEncode({
+            'metas': [
+              {'id': 'tt7654322', 'name': 'Altra serie', 'type': 'series'},
+            ],
+          }),
+          200,
+        );
+      }),
+    );
+    final suggestions = await client.similar(
+      const LoonaItem(
+        id: 'tt7654321',
+        title: 'Serie',
+        type: 'Series',
+        external: true,
+        genres: ['Drama'],
+      ),
+    );
+    expect(suggestions.single.title, 'Altra serie');
+    client.client.close();
+  });
   test(
     'Playback chooses original source before higher bitrate conversion',
     () async {
@@ -148,6 +310,55 @@ void main() {
       );
       expect(plan.method, 'DirectPlay');
       expect(plan.url.queryParameters['MediaSourceId'], 'original');
+    },
+  );
+  test(
+    'Audio selection keeps the source and overrides the server stream index',
+    () async {
+      final client = EmbyClient(
+        client: MockClient((request) async {
+          final body = jsonDecode(request.body) as Map;
+          expect(body['MediaSourceId'], 'original');
+          expect(body['AudioStreamIndex'], 3);
+          expect(body['EnableDirectPlay'], false);
+          expect(body['EnableDirectStream'], false);
+          return http.Response(
+            jsonEncode({
+              'MediaSources': [
+                {'Id': 'other', 'SupportsDirectPlay': true},
+                {
+                  'Id': 'original',
+                  'TranscodingUrl':
+                      '/emby/video.m3u8?audioStreamIndex=1&Static=true',
+                  'MediaStreams': [
+                    {
+                      'Type': 'Audio',
+                      'Index': 1,
+                      'DisplayTitle': 'Italiano',
+                      'IsDefault': true,
+                    },
+                    {'Type': 'Audio', 'Index': 3, 'DisplayTitle': 'Inglese'},
+                  ],
+                },
+              ],
+            }),
+            200,
+          );
+        }),
+      );
+      client.base = Uri.parse('https://example.test/emby');
+      client.token = 'test';
+      client.userId = 'user';
+      final plan = await client.playback(
+        const LoonaItem(id: '1', title: 'Film', type: 'Movie'),
+        audioIndex: 3,
+        sourceId: 'original',
+      );
+      expect(plan.sourceId, 'original');
+      expect(plan.url.queryParameters['AudioStreamIndex'], '3');
+      expect(plan.url.queryParameters.containsKey('audioStreamIndex'), false);
+      expect(plan.url.queryParameters.containsKey('Static'), false);
+      expect(plan.audioTracks.map((t) => t.index), [1, 3]);
     },
   );
 }

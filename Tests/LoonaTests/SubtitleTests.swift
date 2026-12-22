@@ -2,6 +2,13 @@ import XCTest
 @testable import Loona
 
 final class SubtitleTests: XCTestCase {
+    func testAudioTrackMappingUsesLanguagesWhenOrderDiffers() {
+        let mapping = AudioTrackMatching.mapping(server: [(1, "ita"), (3, "eng")], options: ["en", "it"])
+        XCTAssertEqual(mapping?[1], 1)
+        XCTAssertEqual(mapping?[3], 0)
+        XCTAssertNil(AudioTrackMatching.mapping(server: [(1, "ita")], options: ["en"]))
+    }
+
     func testSubtitleDelay() {
         XCTAssertEqual(SubtitleTiming.sourceTime(videoTime: 5, delay: 250), 4.75)
         XCTAssertEqual(SubtitleTiming.sourceTime(videoTime: 5, delay: -250), 5.25)

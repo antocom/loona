@@ -216,7 +216,7 @@ final class EmbyService {
     }
 
     func stream(_ item: MediaItem, forceTranscode: Bool = false,
-                audioIndex: Int? = nil, subtitleIndex: Int? = nil) async throws -> Stream {
+                audioIndex: Int? = nil, subtitleIndex: Int? = nil, sourceID: String? = nil) async throws -> Stream {
         let bitrate = forceTranscode ? 80_000_000 : 1_000_000_000
         let profile: [String: Any] = [
             "Name": "Loona macOS",
@@ -239,9 +239,10 @@ final class EmbyService {
         let selecting = audioIndex != nil || subtitleIndex != nil
         var body: [String: Any] = [
             "UserId": userID, "IsPlayback": true, "EnableDirectPlay": !forceTranscode && !selecting,
-            "EnableDirectStream": !forceTranscode, "EnableTranscoding": true,
+            "EnableDirectStream": !forceTranscode && !selecting, "EnableTranscoding": true,
             "MaxStreamingBitrate": bitrate, "DeviceProfile": profile
         ]
+        if let sourceID { body["MediaSourceId"] = sourceID }
         if let audioIndex { body["AudioStreamIndex"] = audioIndex }
         body["SubtitleStreamIndex"] = subtitleIndex ?? -1
         let data = try await send(endpoint("Items/\(item.id)/PlaybackInfo", [URLQueryItem(name: "UserId", value: userID)]), body: body)
@@ -257,7 +258,7 @@ final class EmbyService {
             if lhs.element.Bitrate != rhs.element.Bitrate { return (lhs.element.Bitrate ?? 0) > (rhs.element.Bitrate ?? 0) }
             return lhs.offset < rhs.offset
         }.map(\.element)
-        guard let source = sources.first else {
+        guard let source = sourceID.flatMap({ id in sources.first { $0.Id == id } }) ?? (sourceID == nil ? sources.first : nil) else {
             throw ClientError.message("Emby non ha restituito una sorgente riproducibile" +
                 (info.ErrorCode.map { " (\($0))" } ?? "") + ".")
         }
@@ -270,15 +271,24 @@ final class EmbyService {
             url = try playbackURL(relative)
             method = "Transcode"
         } else if selecting {
-            if let direct = source.DirectStreamUrl, !direct.isEmpty {
-                url = try playbackURL(direct)
-                method = "DirectStream"
-            } else if let converted = source.TranscodingUrl, !converted.isEmpty {
-                url = try playbackURL(converted)
-                method = "Transcode"
-            } else {
+            // A static file URL cannot select an audio stream on the server.
+            guard let relative = [source.TranscodingUrl, source.DirectStreamUrl]
+                .compactMap({ $0 }).first(where: { !$0.isEmpty }) else {
                 throw ClientError.message("Emby non ha restituito uno stream con le tracce selezionate.")
             }
+            var parts = URLComponents(url: try playbackURL(relative), resolvingAgainstBaseURL: true)!
+            var query = parts.queryItems ?? []
+            let overrides: [String: Int?] = ["AudioStreamIndex": audioIndex, "SubtitleStreamIndex": subtitleIndex ?? -1]
+            for (key, value) in overrides {
+                guard let value else { continue }
+                query.removeAll { $0.name.caseInsensitiveCompare(key) == .orderedSame }
+                query.append(URLQueryItem(name: key, value: String(value)))
+            }
+            query.removeAll { $0.name.caseInsensitiveCompare("Static") == .orderedSame }
+            parts.queryItems = query
+            guard let selectedURL = parts.url else { throw ClientError.message("Stream non valido.") }
+            url = selectedURL
+            method = source.TranscodingUrl?.isEmpty == false ? "Transcode" : "DirectStream"
         } else if source.SupportsDirectPlay == true {
             url = try endpoint("Videos/\(item.id)/stream", [
                 URLQueryItem(name: "Static", value: "true"),
