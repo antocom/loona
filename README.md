@@ -42,10 +42,11 @@ La parità completa con Emby Premiere richiede anche funzionalità lato server. 
 ## Dati IMDb e Rotten Tomatoes
 
 Per i titoli Emby, Loona legge prima dal server le valutazioni community e
-critica, i link esterni, il cast e i suggerimenti della libreria. Le valutazioni
+critica, i link esterni e il cast. Le valutazioni
 sono indicate come Emby perché l’API standard non ne specifica la fonte.
-Senza una fonte esterna, la filmografia dal server comprende i titoli presenti
-nella sua libreria.
+Per i titoli identificabili, il catalogo esterno predefinito Cinemeta fornisce
+filmografie e film dello stesso regista, anche fuori dalla libreria. I film
+simili sono selezionati per genere. La copertura dipende dai dati del catalogo.
 
 Nelle Preferenze, la scheda **Dati** consente di importare una cartella locale con
 `title.basics`, `title.ratings`, `title.crew`, `title.principals` e `name.basics`.
@@ -62,7 +63,7 @@ Loona può così mostrare suggerimenti, film dei registi e filmografie di person
 anche quando i titoli non sono nella libreria. Le schede esterne sono
 navigabili e indicano la fonte. La riproduzione è disponibile per i titoli
 presenti nella libreria. In assenza della chiave restano disponibili il
-catalogo IMDb importato e i dati forniti da Emby.
+Cinemeta, il catalogo IMDb importato e i dati forniti da Emby.
 
 This product uses the TMDB API but is not endorsed or certified by TMDB.
 

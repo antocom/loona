@@ -200,13 +200,8 @@ final class IMDbLibrary: ObservableObject {
         databaseURL = dir.appendingPathComponent("imdb-personal.sqlite")
     }
 
-    func chooseFolder() {
+    func importFolder(_ folder: URL) {
         guard !importing else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.message = "Seleziona la cartella con i cinque dataset IMDb."
-        guard panel.runModal() == .OK, let folder = panel.url else { return }
         importing = true
         status = "Preparazione…"
         let destination = databaseURL
@@ -294,6 +289,7 @@ final class IMDbLibrary: ObservableObject {
 }
 
 struct DataSourcesPreferences: View {
+    let chooseFolder: () -> Void
     @ObservedObject private var imdb = IMDbLibrary.shared
     @AppStorage("tmdbAPIKey") private var tmdbKey = ""
     @State private var tmdbStatus = ""
@@ -308,7 +304,7 @@ struct DataSourcesPreferences: View {
                 SecureField("Chiave API v3", text: $tmdbKey).textFieldStyle(.roundedBorder)
                     .onChange(of: tmdbKey) { _ in tmdbStatus = "" }
                 HStack {
-                    Link("Richiedi una chiave", destination: URL(string: "https://www.themoviedb.org/settings/api")!)
+                    InlineLink("Richiedi una chiave", destination: URL(string: "https://www.themoviedb.org/settings/api")!)
                     Button("Verifica collegamento") {
                         let key = tmdbKey.trimmingCharacters(in: .whitespacesAndNewlines)
                         checkingTMDB = true
@@ -334,8 +330,8 @@ struct DataSourcesPreferences: View {
                 Text("Per uso personale non commerciale puoi importare i dataset ufficiali in formato TSV o TSV.GZ. Servono title.basics, title.ratings, title.crew, title.principals e name.basics nella stessa cartella.")
                     .font(.system(size: 13)).foregroundStyle(LoonaStyle.muted)
                 HStack {
-                    Link("Dataset ufficiali", destination: URL(string: "https://developer.imdb.com/non-commercial-datasets/")!)
-                    Button("Importa cartella…") { imdb.chooseFolder() }.disabled(imdb.importing)
+                    InlineLink("Dataset ufficiali", destination: URL(string: "https://developer.imdb.com/non-commercial-datasets/")!)
+                    Button("Importa cartella…", action: chooseFolder).disabled(imdb.importing)
                 }
                 if imdb.importing { ProgressView().controlSize(.small) }
                 if !imdb.status.isEmpty {
@@ -352,7 +348,7 @@ struct DataSourcesPreferences: View {
                 Text("Rotten Tomatoes").font(.headline).foregroundStyle(LoonaStyle.text)
                 Text("L’accesso ai punteggi per le app richiede un accordo di licenza. Un normale account non fornisce una chiave per questa integrazione.")
                     .font(.system(size: 13)).foregroundStyle(LoonaStyle.muted)
-                Link("Richiedi licenza", destination: URL(string: "https://www.rottentomatoes.com/help_desk/licensing")!)
+                InlineLink("Richiedi licenza", destination: URL(string: "https://www.rottentomatoes.com/help_desk/licensing")!)
             }
         }
     }

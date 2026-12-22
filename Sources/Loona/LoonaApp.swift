@@ -5,15 +5,22 @@ import AVKit
 struct LoonaApp: App {
     @StateObject private var store = AppStore()
     var body: some Scene {
-        WindowGroup {
+        Window("Loona", id: "main") {
             LibraryView().environmentObject(store)
                 .frame(minWidth: 850, minHeight: 560)
                 .preferredColorScheme(.dark)
         }
         .windowStyle(.hiddenTitleBar)
         .commands {
-            CommandGroup(after: .newItem) {
-                Button("Importa video…") { store.importFiles() }.keyboardShortcut("i", modifiers: [.command])
+            CommandGroup(replacing: .newItem) {
+                Button("Importa video…") {
+                    NotificationCenter.default.post(name: .openLoonaFiles, object: nil)
+                }.keyboardShortcut("i", modifiers: [.command])
+            }
+            CommandGroup(replacing: .appSettings) {
+                Button("Preferenze…") {
+                    NotificationCenter.default.post(name: .openLoonaPreferences, object: nil)
+                }.keyboardShortcut(",", modifiers: [.command])
             }
             CommandGroup(after: .textEditing) {
                 Button("Cerca nella libreria") {
@@ -21,14 +28,30 @@ struct LoonaApp: App {
                 }.keyboardShortcut("k", modifiers: [.command])
             }
         }
-        Settings {
-            LoonaPreferences()
-        }
     }
 }
 
 extension Notification.Name {
     static let focusLoonaSearch = Notification.Name("LoonaFocusSearch")
+    static let openLoonaPreferences = Notification.Name("LoonaOpenPreferences")
+    static let openLoonaFiles = Notification.Name("LoonaOpenFiles")
+    static let openLoonaWeb = Notification.Name("LoonaOpenWeb")
+}
+
+enum UtilityPage: Hashable {
+    case welcome, preferences, connection, files, imdbFolder
+    case web(URL)
+
+    var title: String {
+        switch self {
+        case .welcome: return "Benvenuto"
+        case .preferences: return "Preferenze"
+        case .connection: return "Server Emby"
+        case .files: return "Importa video"
+        case .imdbFolder: return "Importa catalogo IMDb"
+        case .web(let url): return url.host ?? "Pagina web"
+        }
+    }
 }
 
 enum LibrarySection: String, CaseIterable, Identifiable {
@@ -61,13 +84,12 @@ struct LibraryView: View {
     @AppStorage("navigationLayout") private var layoutRaw = NavigationLayout.top.rawValue
     @AppStorage("hasChosenNavigationLayout") private var hasChosen = false
     @State private var welcomeLayout: NavigationLayout = .top
-    @State private var showingWelcome = false
+    @State private var utilityPages: [UtilityPage] = []
     @State private var section: LibrarySection = .home
     @State private var path: [MediaItem] = []
     @State private var activeSeasonID: String?
     @State private var search = ""
     @FocusState private var searchFocused: Bool
-    @State private var connecting = false
     @State private var showingPlayer = false
     @State private var startingPlayback = false
     @State private var playbackTask: Task<Void, Never>?
@@ -107,7 +129,7 @@ struct LibraryView: View {
 
     private var themeSeriesID: String? {
         guard themeEnabled, store.connected, !showingPlayer, !startingPlayback,
-              store.player == nil, !showingWelcome, query.isEmpty else { return nil }
+              store.player == nil, utilityPages.isEmpty, query.isEmpty else { return nil }
         if let route = detailRoutes.last {
             if case .media(let item) = route, item.kind == "Series", item.isRemote { return item.id }
             return nil
@@ -117,12 +139,23 @@ struct LibraryView: View {
     }
 
     private func go(_ destination: LibrarySection) {
+        utilityPages = []
         section = destination
         path = []
         detailRoutes = []
         activeSeasonID = nil
         search = ""
         searchFocused = false
+    }
+
+    private func showUtility(_ page: UtilityPage) {
+        guard !showingPlayer, utilityPages.last != page else { return }
+        utilityPages.append(page)
+        searchFocused = false
+    }
+
+    private func closeUtility() {
+        if !utilityPages.isEmpty { utilityPages.removeLast() }
     }
 
     private func open(_ item: MediaItem) {
@@ -230,29 +263,34 @@ struct LibraryView: View {
             if !Task.isCancelled, store.notice == notice { store.notice = nil }
         }
         .onAppear {
-            if !hasChosen {
+            if !hasChosen && utilityPages.isEmpty {
                 welcomeLayout = layout
-                showingWelcome = true
+                utilityPages = [.welcome]
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .focusLoonaSearch)) { _ in searchFocused = true }
+        .onReceive(NotificationCenter.default.publisher(for: .openLoonaPreferences)) { _ in showUtility(.preferences) }
+        .onReceive(NotificationCenter.default.publisher(for: .openLoonaFiles)) { _ in showUtility(.files) }
+        .onReceive(NotificationCenter.default.publisher(for: .openLoonaWeb)) { note in
+            if let url = note.object as? URL { showUtility(.web(url)) }
+        }
         .onChange(of: search) { value in
             if !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { detailRoutes = [] }
         }
         .onChange(of: store.connected) { connected in
             if !connected { detailRoutes = [] }
         }
-        .sheet(isPresented: $showingWelcome) {
-            WelcomeLayoutView(layout: $welcomeLayout) {
-                layoutRaw = welcomeLayout.rawValue
-                hasChosen = true
-                showingWelcome = false
-            }.interactiveDismissDisabled(!hasChosen)
+        .overlay(alignment: .top) {
+            if let error = store.error {
+                HStack {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text(error).fixedSize(horizontal: false, vertical: true)
+                    Button("Chiudi") { store.error = nil }.buttonStyle(.plain)
+                }
+                .padding(14).background(LoonaStyle.surface, in: RoundedRectangle(cornerRadius: 12))
+                .padding(12)
+            }
         }
-        .sheet(isPresented: $connecting) { ConnectionView().environmentObject(store) }
-        .alert("Loona", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
-            Button("OK") { store.error = nil }
-        } message: { Text(store.error ?? "") }
     }
 
     private var topNavigation: some View {
@@ -365,7 +403,7 @@ struct LibraryView: View {
     }
 
     private func serverButton(compact: Bool) -> some View {
-        Button { connecting = true } label: {
+        Button { showUtility(.connection) } label: {
             HStack(spacing: 9) {
                 Image(systemName: "server.rack").font(.system(size: 17)).foregroundStyle(LoonaStyle.accent)
                 if !compact {
@@ -403,7 +441,10 @@ struct LibraryView: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
-                    if let route = detailRoutes.last {
+                    if let page = utilityPages.last {
+                        utilityHeader(page)
+                        utilityContent(page)
+                    } else if let route = detailRoutes.last {
                         detailBreadcrumbs
                         switch route {
                         case .media(let original):
@@ -430,6 +471,10 @@ struct LibraryView: View {
                             TMDBTitlePage(title: title, navigate: push)
                         case .imdbTitle(let title):
                             IMDbTitlePage(title: title, navigate: push)
+                        case .cinemaTitle(let title):
+                            CinemaTitlePage(title: title, navigate: push)
+                        case .cinemaPerson(let person):
+                            CinemaPersonPage(person: person, navigate: push)
                         }
                     } else if !query.isEmpty {
                         collectionGrid(title: "Risultati di ricerca", items: visibleItems)
@@ -455,6 +500,43 @@ struct LibraryView: View {
         .background(LoonaStyle.background)
         .overlay(alignment: .topTrailing) {
             if store.busy { ProgressView().controlSize(.small).padding(10) }
+        }
+    }
+
+    private func utilityHeader(_ page: UtilityPage) -> some View {
+        HStack(spacing: 10) {
+            if page != .welcome {
+                Button { closeUtility() } label: { Label("Indietro", systemImage: "chevron.left") }
+                    .buttonStyle(.plain).foregroundStyle(LoonaStyle.accent)
+            }
+            Text(page.title).font(.system(size: 30, weight: .bold)).foregroundStyle(LoonaStyle.text)
+        }
+    }
+
+    @ViewBuilder private func utilityContent(_ page: UtilityPage) -> some View {
+        switch page {
+        case .welcome:
+            WelcomeLayoutView(layout: $welcomeLayout) {
+                layoutRaw = welcomeLayout.rawValue
+                hasChosen = true
+                utilityPages = []
+            }
+        case .preferences:
+            LoonaPreferences { showUtility(.imdbFolder) }
+        case .connection:
+            ConnectionView { closeUtility() }.environmentObject(store)
+        case .files:
+            InlineFileBrowser(foldersOnly: false) { urls in
+                store.importFiles(urls)
+                closeUtility()
+            }
+        case .imdbFolder:
+            InlineFileBrowser(foldersOnly: true) { urls in
+                if let folder = urls.first { IMDbLibrary.shared.importFolder(folder) }
+                closeUtility()
+            }
+        case .web(let url):
+            InlineWebPage(url: url).frame(height: 620)
         }
     }
 
@@ -639,8 +721,8 @@ struct LibraryView: View {
             Text("Collega Emby o importa i video dal Mac per iniziare.")
                 .foregroundStyle(LoonaStyle.muted)
             HStack {
-                Button("Collega Emby") { connecting = true }.buttonStyle(LoonaActionStyle(primary: true))
-                Button("Importa video") { store.importFiles() }.buttonStyle(LoonaActionStyle())
+                Button("Collega Emby") { showUtility(.connection) }.buttonStyle(LoonaActionStyle(primary: true))
+                Button("Importa video") { showUtility(.files) }.buttonStyle(LoonaActionStyle())
             }
         }.padding(26).frame(maxWidth: .infinity, alignment: .leading)
             .background(LoonaStyle.panel, in: RoundedRectangle(cornerRadius: 20))
@@ -649,7 +731,7 @@ struct LibraryView: View {
 
 struct ConnectionView: View {
     @EnvironmentObject var store: AppStore
-    @Environment(\.dismiss) private var dismiss
+    let close: () -> Void
     @State private var address = ""
     @State private var username = ""
     @State private var password = ""
@@ -659,8 +741,8 @@ struct ConnectionView: View {
             if store.connected {
                 Text("Sei connesso a " + (store.emby.base?.host ?? "Emby"))
                 HStack {
-                    Button("Disconnetti", role: .destructive) { Task { await store.disconnect(); dismiss() } }
-                    Button("Chiudi") { dismiss() }
+                    Button("Disconnetti", role: .destructive) { Task { await store.disconnect(); close() } }
+                    Button("Chiudi") { close() }
                 }
             } else {
                 Text("Accedi con un account autorizzato sul tuo server.").foregroundStyle(.secondary)
@@ -668,13 +750,13 @@ struct ConnectionView: View {
                 TextField("Nome utente", text: $username)
                 SecureField("Password", text: $password)
                 HStack {
-                    Button("Annulla") { dismiss() }
+                    Button("Annulla") { close() }
                     Spacer()
                     Button("Collega") {
                         Task {
                             if await store.connect(address: address, username: username, password: password) {
                                 password = ""
-                                dismiss()
+                                close()
                             }
                         }
                     }.buttonStyle(.borderedProminent).disabled(address.isEmpty || username.isEmpty || store.busy)
@@ -684,6 +766,7 @@ struct ConnectionView: View {
                     Button("Chiudi messaggio") { store.error = nil }
                 }
             }
-        }.padding(24).frame(width: 420)
+        }.padding(24).frame(maxWidth: 520, alignment: .leading)
+            .background(LoonaStyle.panel, in: RoundedRectangle(cornerRadius: 18))
     }
 }

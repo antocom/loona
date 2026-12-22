@@ -326,6 +326,8 @@ struct CatalogShelves: View {
                                 Button { navigate(.media(entry)) } label: {
                                     LandscapeTitleCard(item: entry).frame(width: 205)
                                 }.buttonStyle(.plain)
+                            case .cinema(let entry):
+                                CinemaTitleButton(title: entry, navigate: navigate, landscape: true).frame(width: 205)
                             }
                         }
                     }
@@ -359,7 +361,7 @@ struct TMDBTitlePage: View {
                     if let rating = enrichment?.details.vote_average ?? title.vote_average, rating > 0 {
                         DetailRating(label: "TMDB", value: String(format: "%.1f / 10", rating), color: .yellow)
                     }
-                    Link("Apri su TMDB ↗", destination: title.link).font(.system(size: 14, weight: .semibold))
+                    InlineLink("Apri su TMDB ↗", destination: title.link).font(.system(size: 14, weight: .semibold))
                 }.padding(26)
             }.frame(height: 340).clipShape(RoundedRectangle(cornerRadius: 20))
             Text("Titolo del catalogo esterno").font(.caption).foregroundStyle(LoonaStyle.muted)
@@ -407,7 +409,7 @@ struct IMDbTitlePage: View {
                 if !title.rating.isEmpty {
                     DetailRating(label: "IMDb", value: title.rating + " / 10", color: .yellow)
                 }
-                Link("Apri su IMDb ↗", destination: title.link)
+                InlineLink("Apri su IMDb ↗", destination: title.link)
             }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
                 .background(LoonaStyle.panel, in: RoundedRectangle(cornerRadius: 20))
             CatalogShelves(cast: imdb.cast(title.id).map { .imdb($0) },

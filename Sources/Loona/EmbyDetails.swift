@@ -8,6 +8,8 @@ enum DetailRoute: Hashable {
     case tmdbPerson(TMDBPerson)
     case tmdbTitle(TMDBTitle)
     case imdbTitle(IMDbTitle)
+    case cinemaTitle(CinemaTitle)
+    case cinemaPerson(CinemaPerson)
 
     var title: String {
         switch self {
@@ -17,6 +19,8 @@ enum DetailRoute: Hashable {
         case .tmdbPerson(let person): return person.name
         case .tmdbTitle(let title): return title.displayName
         case .imdbTitle(let title): return title.title
+        case .cinemaTitle(let title): return title.name
+        case .cinemaPerson(let person): return person.name
         }
     }
 }
@@ -25,12 +29,14 @@ enum CreditSource: Hashable, Identifiable {
     case emby(EmbyPerson)
     case imdb(IMDbPerson)
     case tmdb(TMDBPerson)
+    case cinema(CinemaPerson)
 
     var id: String {
         switch self {
         case .emby(let person): return "emby:" + person.id
         case .imdb(let person): return "imdb:" + person.id
         case .tmdb(let person): return "tmdb:" + String(person.id)
+        case .cinema(let person): return "cinema:" + person.id
         }
     }
     var name: String {
@@ -38,6 +44,7 @@ enum CreditSource: Hashable, Identifiable {
         case .emby(let person): return person.Name
         case .imdb(let person): return person.name
         case .tmdb(let person): return person.name
+        case .cinema(let person): return person.name
         }
     }
     var role: String {
@@ -50,6 +57,7 @@ enum CreditSource: Hashable, Identifiable {
             default: return person.role
             }
         case .tmdb(let person): return person.role
+        case .cinema(let person): return person.role
         }
     }
     var route: DetailRoute {
@@ -57,6 +65,7 @@ enum CreditSource: Hashable, Identifiable {
         case .emby(let person): return .embyPerson(person)
         case .imdb(let person): return .imdbPerson(person)
         case .tmdb(let person): return .tmdbPerson(person)
+        case .cinema(let person): return .cinemaPerson(person)
         }
     }
 }
@@ -65,12 +74,14 @@ enum SuggestedTitle: Identifiable {
     case library(MediaItem)
     case imdb(IMDbTitle)
     case tmdb(TMDBTitle)
+    case cinema(CinemaTitle)
 
     var id: String {
         switch self {
         case .library(let item): return "library:" + item.id
         case .imdb(let title): return "imdb:" + title.id
         case .tmdb(let title): return "tmdb:" + String(title.id)
+        case .cinema(let title): return "cinema:" + title.id
         }
     }
 }
@@ -92,27 +103,51 @@ final class DetailMetadata: ObservableObject {
         sourceNotice = nil
         await loadBase(item, store: store)
         guard !Task.isCancelled, item.kind == "Movie" || item.kind == "Series" else { return }
-        guard !tmdbKey.isEmpty else {
-            if !similar.contains(where: { if case .imdb = $0 { return true }; return false }) {
-                sourceNotice = "Per includere titoli esterni, configura TMDB o importa il catalogo IMDb nelle preferenze."
+        let current = generation
+        loading = true
+        defer { if generation == current { loading = false } }
+        if !tmdbKey.isEmpty {
+            do {
+                if let title = try await TMDBCatalog.resolve(item, key: tmdbKey) {
+                    let enriched = try await TMDBCatalog.enrichment(title, key: tmdbKey)
+                    guard !Task.isCancelled else { return }
+                    cast = enriched.cast.map { .tmdb($0) }
+                    if item.kind == "Movie" {
+                        similar = enriched.similar.map { .tmdb($0) }
+                        directed = enriched.directed.map { .tmdb($0) }
+                    }
+                    sourceNotice = "Dati del catalogo esterno forniti da TMDB."
+                    return
+                }
+            } catch {
+                if Task.isCancelled { return }
             }
-            return
         }
         do {
-            guard let title = try await TMDBCatalog.resolve(item, key: tmdbKey) else {
-                if !Task.isCancelled { sourceNotice = "Titolo non identificato su TMDB." }
+            let catalog = CinemetaCatalog.shared
+            guard let title = try await catalog.resolve(item) else {
+                if !Task.isCancelled { sourceNotice = "Titolo non identificato nel catalogo esterno." }
                 return
             }
-            let enriched = try await TMDBCatalog.enrichment(title, key: tmdbKey)
             guard !Task.isCancelled else { return }
-            cast = enriched.cast.map { .tmdb($0) }
-            if item.kind == "Movie" {
-                similar = enriched.similar.map { .tmdb($0) }
-                directed = enriched.directed.map { .tmdb($0) }
+            var seen = Set<String>()
+            let people = (title.director ?? []).map { CinemaPerson(name: $0, role: "Regia") }
+                + (title.cast ?? []).map { CinemaPerson(name: $0, role: "Cast") }
+            if !people.isEmpty { cast = people.filter { seen.insert($0.id).inserted }.map { .cinema($0) } }
+            sourceNotice = "Catalogo esterno Cinemeta. I suggerimenti simili sono basati sul genere."
+            guard item.kind == "Movie" else { return }
+            if let suggestions = try? await catalog.similar(to: title), !Task.isCancelled {
+                similar = suggestions.map { .cinema($0) }
             }
-            sourceNotice = "Dati del catalogo esterno forniti da TMDB."
+            let films = await catalog.directed(by: title.director ?? [], excluding: title.id)
+            guard !Task.isCancelled else { return }
+            directed = films.map { .cinema($0) }
         } catch {
-            if !Task.isCancelled { sourceNotice = "TMDB non disponibile. Verifica la chiave e la connessione nelle preferenze." }
+            if !Task.isCancelled {
+                sourceNotice = similar.isEmpty
+                    ? "Catalogo esterno non raggiungibile. Riprova tra poco o configura TMDB nelle preferenze."
+                    : "Dati esterni disponibili dal catalogo IMDb locale."
+            }
         }
     }
 
@@ -140,24 +175,9 @@ final class DetailMetadata: ObservableObject {
             links = details.ExternalUrls ?? []
             var seenPeople = Set<String>()
             cast = (details.People ?? []).filter { seenPeople.insert($0.id).inserted }.map { .emby($0) }
-            if item.kind == "Movie" {
-                if let mapped {
-                    similar = imdb.similarByGenre(mapped.id).map { .imdb($0) }
-                    directed = imdb.sameDirector(mapped.id).map { .imdb($0) }
-                    return
-                }
-                async let related = try? store.emby.similar(item)
-                var directors = Set<String>()
-                var films: [MediaItem] = []
-                for person in details.People ?? [] where person.Type?.caseInsensitiveCompare("Director") == .orderedSame {
-                    guard directors.insert(person.id).inserted else { continue }
-                    if let list = try? await store.emby.fromDirector(item, person: person) { films += list }
-                }
-                let suggestions = await related ?? []
-                guard generation == current, !Task.isCancelled else { return }
-                similar = suggestions.filter { $0.id != item.id }.map { .library($0) }
-                var seen = Set<String>()
-                directed = films.filter { seen.insert($0.id).inserted }.map { .library($0) }
+            if item.kind == "Movie", let mapped {
+                similar = imdb.similarByGenre(mapped.id).map { .imdb($0) }
+                directed = imdb.sameDirector(mapped.id).map { .imdb($0) }
             }
         } else if let mapped {
             cast = imdb.cast(mapped.id).map { .imdb($0) }
@@ -200,6 +220,10 @@ struct MediaDetailPage: View {
                 suggestionShelf("Film simili", titles: metadata.similar)
                 suggestionShelf("Dallo stesso regista", titles: metadata.directed)
             }
+            if metadata.loading {
+                ProgressView("Caricamento dei dati esterni…")
+                    .font(.caption).foregroundStyle(LoonaStyle.muted)
+            }
             if let notice = metadata.sourceNotice {
                 HStack {
                     Text(notice).font(.caption).foregroundStyle(LoonaStyle.muted)
@@ -215,7 +239,7 @@ struct MediaDetailPage: View {
                     HStack(spacing: 14) {
                         ForEach(Array(metadata.links.enumerated()), id: \.offset) { _, entry in
                             if let url = entry.link {
-                                Link(entry.Name ?? url.host ?? "Link", destination: url)
+                                InlineLink(entry.Name ?? url.host ?? "Link", destination: url)
                             }
                         }
                     }
@@ -464,6 +488,8 @@ struct MediaDetailPage: View {
                                 }
                             case .tmdb(let title):
                                 CatalogTitleButton(title: title, navigate: navigate, landscape: true).frame(width: 205)
+                            case .cinema(let title):
+                                CinemaTitleButton(title: title, navigate: navigate, landscape: true).frame(width: 205)
                             }
                         }
                     }
@@ -616,10 +642,10 @@ struct PersonDetailPage: View {
                         Text(source.role).font(.system(size: 16)).foregroundStyle(LoonaStyle.muted)
                     }
                     if case .imdb(let person) = source {
-                        Link("Profilo IMDb ↗", destination: person.link).font(.system(size: 14, weight: .medium))
+                        InlineLink("Profilo IMDb ↗", destination: person.link).font(.system(size: 14, weight: .medium))
                     }
                     if case .tmdb(let person) = source {
-                        Link("Profilo TMDB ↗", destination: person.link).font(.system(size: 14, weight: .medium))
+                        InlineLink("Profilo TMDB ↗", destination: person.link).font(.system(size: 14, weight: .medium))
                     }
                 }.padding(.bottom, 8)
                 Spacer(minLength: 0)
@@ -693,6 +719,8 @@ struct PersonDetailPage: View {
             case .tmdb(let person):
                 let key = tmdbKey.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !(await loadTMDBPerson(person, key: key)), !Task.isCancelled { failed = true }
+            case .cinema:
+                break
             }
         }
     }

@@ -40,6 +40,7 @@ final class AppStore: ObservableObject {
     private var endObserver: NSObjectProtocol?
     private var failureObserver: NSObjectProtocol?
     private var recovering = false
+    private var pendingResume: Double?
     private var audioGroup: AVMediaSelectionGroup?
     private var subtitleGroup: AVMediaSelectionGroup?
     private var itemObservation: NSKeyValueObservation?
@@ -63,14 +64,7 @@ final class AppStore: ObservableObject {
         } catch { self.error = "Salvataggio della libreria non riuscito: " + error.localizedDescription }
     }
 
-    func importFiles() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = true
-        panel.message = "Scegli file video o cartelle da aggiungere alla libreria."
-        guard panel.runModal() == .OK else { return }
-        let urls = panel.urls
+    func importFiles(_ urls: [URL]) {
         Task {
             let paths = await Task.detached { Self.videoFiles(in: urls) }.value
             var existing = Set(local.compactMap(\.filePath))
@@ -205,13 +199,22 @@ final class AppStore: ObservableObject {
             Task { await loadTracks(asset: asset, item: playerItem, generation: current) }
             lastReport = -10
             playbackDuration = Double(item.ticks ?? 0) / 10_000_000
+            if let ticks = item.position, ticks > 0, !item.watched {
+                pendingResume = Double(ticks) / 10_000_000
+            }
 
             itemObservation = playerItem.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
                 let failed = observed.status == .failed
+                let ready = observed.status == .readyToPlay
                 let message = observed.error?.localizedDescription
                 Task { @MainActor in
-                    guard let self, self.generation == current, failed else { return }
-                    self.handleFailure(message ?? "Il Mac non riesce a riprodurre questo formato.", generation: current)
+                    guard let self, self.generation == current else { return }
+                    if failed {
+                        self.handleFailure(message ?? "Il Mac non riesce a riprodurre questo formato.", generation: current)
+                    } else if ready, let position = self.pendingResume {
+                        self.pendingResume = nil
+                        self.player?.seek(to: CMTime(seconds: position, preferredTimescale: 600))
+                    }
                 }
             }
             rateObservation = next.observe(\.timeControlStatus, options: [.new]) { [weak self] observed, _ in
@@ -251,19 +254,10 @@ final class AppStore: ObservableObject {
                 }
             }
             if let remoteStream {
-                Task { await emby.report("Start", item: item, stream: remoteStream, seconds: 0, paused: false) }
+                let position = pendingResume ?? 0
+                Task { await emby.report("Start", item: item, stream: remoteStream, seconds: position, paused: false) }
             }
-            if let ticks = item.position, ticks > 0, !item.watched {
-                let position = Double(ticks) / 10_000_000
-                next.seek(to: CMTime(seconds: position, preferredTimescale: 600)) { [weak self, weak next] _ in
-                    Task { @MainActor in
-                        guard let self, let next, self.generation == current else { return }
-                        next.play()
-                    }
-                }
-            } else {
-                next.play()
-            }
+            next.play()
         } catch {
             guard generation == current, !Task.isCancelled else { return }
             playbackError = error.localizedDescription
@@ -408,6 +402,7 @@ final class AppStore: ObservableObject {
         if let failureObserver { NotificationCenter.default.removeObserver(failureObserver) }
         failureObserver = nil
         recovering = false
+        pendingResume = nil
         if let p = player {
             if let observer { p.removeTimeObserver(observer) }
             let seconds = p.currentTime().seconds

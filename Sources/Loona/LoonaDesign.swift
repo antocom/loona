@@ -331,6 +331,8 @@ struct WelcomeLayoutView: View {
 }
 
 struct LoonaPreferences: View {
+    let chooseIMDbFolder: () -> Void
+    @State private var tab = 0
     @AppStorage("navigationLayout") private var layoutRaw = NavigationLayout.top.rawValue
     @AppStorage("hasChosenNavigationLayout") private var hasChosen = false
     @AppStorage("seriesThemeEnabled") private var themeEnabled = true
@@ -340,14 +342,19 @@ struct LoonaPreferences: View {
                 set: { layoutRaw = $0.rawValue; hasChosen = true })
     }
     var body: some View {
-        TabView {
+        VStack(alignment: .leading, spacing: 22) {
+            Picker("Sezione preferenze", selection: $tab) {
+                Text("Navigazione").tag(0)
+                Text("Riproduzione").tag(1)
+                Text("Dati").tag(2)
+            }.pickerStyle(.segmented).frame(maxWidth: 560)
+            if tab == 0 {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Navigazione").font(.system(size: 24, weight: .bold)).foregroundStyle(LoonaStyle.text)
                 Text("Scegli lo stile dell’interfaccia di Loona.").foregroundStyle(LoonaStyle.muted)
                 LayoutPicker(selection: selection)
             }
-            .padding(24).tabItem { Label("Navigazione", systemImage: "sidebar.left") }
-
+            } else if tab == 1 {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Temi delle serie").font(.system(size: 24, weight: .bold)).foregroundStyle(LoonaStyle.text)
                 Toggle("Riproduci il tema nel dettaglio della serie", isOn: $themeEnabled)
@@ -360,39 +367,17 @@ struct LoonaPreferences: View {
                     Text("\(Int(themeVolume * 100))%").monospacedDigit()
                 }.disabled(!themeEnabled)
             }
-            .padding(24).tabItem { Label("Riproduzione", systemImage: "speaker.wave.2") }
-
-            ScrollView {
-                DataSourcesPreferences().frame(maxWidth: .infinity, alignment: .leading).padding(24)
-            }.tabItem { Label("Dati", systemImage: "externaldrive") }
+            } else {
+                DataSourcesPreferences(chooseFolder: chooseIMDbFolder)
+            }
         }
-        .padding(12).frame(width: 560, height: 490)
-        .background(LoonaStyle.panel).preferredColorScheme(.dark)
+        .frame(maxWidth: 800, alignment: .leading)
     }
 }
 
 @MainActor
 func openLoonaPreferences() {
-    PreferencesWindow.shared.show()
-}
-
-@MainActor
-private final class PreferencesWindow {
-    static let shared = PreferencesWindow()
-    private var window: NSWindow?
-
-    func show() {
-        if window == nil {
-            let created = NSWindow(contentViewController: NSHostingController(rootView: LoonaPreferences()))
-            created.title = "Preferenze Loona"
-            created.styleMask = [.titled, .closable, .miniaturizable]
-            created.isReleasedWhenClosed = false
-            created.center()
-            window = created
-        }
-        NSApp.activate(ignoringOtherApps: true)
-        window?.makeKeyAndOrderFront(nil)
-    }
+    NotificationCenter.default.post(name: .openLoonaPreferences, object: nil)
 }
 
 struct EpisodeRow: View {

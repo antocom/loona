@@ -162,7 +162,7 @@ final class EmbyService {
             URLQueryItem(name: "Static", value: "true"),
             URLQueryItem(name: "MediaSourceId", value: song.Id)
         ])
-        return AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": ["X-Emby-Token": token]])
+        return AVURLAsset(url: try mediaURL(url), options: ["AVURLAssetHTTPHeaderFieldsKey": ["X-Emby-Token": token]])
     }
 
     struct Stream {
@@ -180,6 +180,19 @@ final class EmbyService {
             throw ClientError.message("Indirizzo di riproduzione non valido.")
         }
         return url
+    }
+
+    private func mediaURL(_ url: URL) throws -> URL {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: true) else {
+            throw ClientError.message("Indirizzo di riproduzione non valido.")
+        }
+        var query = parts.queryItems ?? []
+        if !query.contains(where: { $0.name.caseInsensitiveCompare("api_key") == .orderedSame }) {
+            query.append(URLQueryItem(name: "api_key", value: token))
+        }
+        parts.queryItems = query
+        guard let result = parts.url else { throw ClientError.message("Indirizzo di riproduzione non valido.") }
+        return result
     }
 
     func stream(_ item: MediaItem, forceTranscode: Bool = false) async throws -> Stream {
@@ -239,7 +252,8 @@ final class EmbyService {
             ])
             method = "DirectStream"
         } else { throw ClientError.message("Il server non offre uno stream compatibile.") }
-        let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": ["X-Emby-Token": token]])
+        let asset = AVURLAsset(url: try mediaURL(url),
+                               options: ["AVURLAssetHTTPHeaderFieldsKey": ["X-Emby-Token": token]])
         return Stream(asset: asset, sourceID: source.Id, sessionID: info.PlaySessionId, method: method)
     }
 
