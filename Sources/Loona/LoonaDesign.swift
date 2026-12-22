@@ -30,15 +30,41 @@ enum LoonaStyle {
     static let mint = Color(red: 0.43, green: 0.87, blue: 0.84)
 }
 
+private struct LoonaSymbol: Shape {
+    var play: Bool = false
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        if play {
+            p.move(to: CGPoint(x: 146, y: 83))
+            p.addQuadCurve(to: CGPoint(x: 143, y: 86), control: CGPoint(x: 143, y: 81))
+            p.addLine(to: CGPoint(x: 143, y: 133))
+            p.addQuadCurve(to: CGPoint(x: 147, y: 135), control: CGPoint(x: 143, y: 138))
+            p.addLine(to: CGPoint(x: 181, y: 113))
+            p.addQuadCurve(to: CGPoint(x: 181, y: 107), control: CGPoint(x: 185, y: 110))
+        } else {
+            p.move(to: CGPoint(x: 162, y: 47))
+            p.addCurve(to: CGPoint(x: 50, y: 120), control1: CGPoint(x: 111, y: 28), control2: CGPoint(x: 55, y: 65))
+            p.addCurve(to: CGPoint(x: 139, y: 206), control1: CGPoint(x: 45, y: 174), control2: CGPoint(x: 86, y: 209))
+            p.addQuadCurve(to: CGPoint(x: 202, y: 169), control: CGPoint(x: 183, y: 204))
+            p.addCurve(to: CGPoint(x: 107, y: 124), control1: CGPoint(x: 162, y: 183), control2: CGPoint(x: 118, y: 159))
+            p.addCurve(to: CGPoint(x: 162, y: 47), control1: CGPoint(x: 96, y: 89), control2: CGPoint(x: 119, y: 57))
+        }
+        p.closeSubpath()
+        return p.applying(CGAffineTransform(scaleX: rect.width / 256, y: rect.height / 256))
+    }
+}
+
 struct LoonaMark: View {
     var size: CGFloat = 34
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: size * 0.30)
-                .fill(LinearGradient(colors: [LoonaStyle.accent, LoonaStyle.mint], startPoint: .topLeading, endPoint: .bottomTrailing))
-            Image(systemName: "play.fill").font(.system(size: size * 0.40, weight: .bold))
-                .foregroundStyle(LoonaStyle.background).offset(x: 1)
-        }.frame(width: size, height: size)
+            RoundedRectangle(cornerRadius: size * 0.23)
+                .fill(LinearGradient(colors: [Color(red: 0.16, green: 0.14, blue: 0.27), Color(red: 0.06, green: 0.06, blue: 0.13)], startPoint: .topLeading, endPoint: .bottomTrailing))
+            LoonaSymbol().fill(LinearGradient(colors: [Color(red: 0.77, green: 0.65, blue: 1), LoonaStyle.accent, LoonaStyle.mint], startPoint: .topLeading, endPoint: .bottomTrailing))
+            LoonaSymbol(play: true).fill(Color(red: 0.95, green: 0.93, blue: 1))
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 }
 
@@ -82,7 +108,7 @@ struct ArtworkView: View {
                 }
                 if let image {
                     Image(nsImage: image).resizable().scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height).clipped()
+                        .frame(width: geo.size.width, height: geo.size.height, alignment: .center).clipped()
                 } else if !transparent {
                     Image(systemName: item.isContainer ? "tv" : "play.rectangle")
                         .font(.system(size: min(38, geo.size.width / 4)))
@@ -171,6 +197,7 @@ struct FeatureBanner: View {
     var seriesEpisodes = false
     var canPlay = true
     var immersive = false
+    var edgeToEdge = false
     var body: some View {
         ZStack(alignment: .leading) {
             if !immersive { ArtworkView(item: item, backdrop: true) }
@@ -209,8 +236,8 @@ struct FeatureBanner: View {
             }.padding(26)
         }
         .frame(minHeight: 300)
-        .clipShape(RoundedRectangle(cornerRadius: immersive ? 0 : 20))
-        .overlay(RoundedRectangle(cornerRadius: immersive ? 0 : 20).strokeBorder(.white.opacity(immersive ? 0 : 0.08)))
+        .clipShape(RoundedRectangle(cornerRadius: immersive || edgeToEdge ? 0 : 20))
+        .overlay(RoundedRectangle(cornerRadius: immersive || edgeToEdge ? 0 : 20).strokeBorder(.white.opacity(immersive || edgeToEdge ? 0 : 0.08)))
     }
 }
 

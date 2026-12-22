@@ -97,6 +97,16 @@ struct LibraryView: View {
     private var layout: NavigationLayout { NavigationLayout(rawValue: layoutRaw) ?? .top }
     private var all: [MediaItem] { store.local + store.remote }
     private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var workspaceBackdrop: MediaItem? {
+        guard utilityPages.isEmpty else { return nil }
+        if case .media(let item) = detailRoutes.last, ["Movie", "Series", "Video"].contains(item.kind) {
+            return currentItem(item)
+        }
+        if detailRoutes.isEmpty, query.isEmpty, let item = path.last, item.kind == "Series" {
+            return item
+        }
+        return nil
+    }
 
     private func collection(_ section: LibrarySection) -> [MediaItem] {
         let items: [MediaItem]
@@ -358,7 +368,6 @@ struct LibraryView: View {
         .frame(width: layout == .sidebar ? 222 : 70)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(LoonaStyle.panel)
-        .overlay(alignment: .trailing) { Rectangle().fill(.white.opacity(0.07)).frame(width: 1) }
     }
 
     private func sideGroup(_ title: String, entries: [LibrarySection]) -> some View {
@@ -442,10 +451,10 @@ struct LibraryView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
                     if let page = utilityPages.last {
-                        utilityHeader(page)
-                        utilityContent(page)
+                        utilityHeader(page).padding(.horizontal, 24)
+                        utilityContent(page).padding(.horizontal, 24)
                     } else if let route = detailRoutes.last {
-                        detailBreadcrumbs
+                        detailBreadcrumbs.padding(.horizontal, 24)
                         switch route {
                         case .media(let original):
                             let item = currentItem(original)
@@ -462,38 +471,39 @@ struct LibraryView: View {
                                     })
                             }
                         case .embyPerson(let person):
-                            PersonDetailPage(source: .emby(person), navigate: push)
+                            PersonDetailPage(source: .emby(person), navigate: push).padding(.horizontal, 24)
                         case .imdbPerson(let person):
-                            PersonDetailPage(source: .imdb(person), navigate: push)
+                            PersonDetailPage(source: .imdb(person), navigate: push).padding(.horizontal, 24)
                         case .tmdbPerson(let person):
-                            PersonDetailPage(source: .tmdb(person), navigate: push)
+                            PersonDetailPage(source: .tmdb(person), navigate: push).padding(.horizontal, 24)
                         case .tmdbTitle(let title):
-                            TMDBTitlePage(title: title, navigate: push)
+                            TMDBTitlePage(title: title, navigate: push).padding(.horizontal, 24)
                         case .imdbTitle(let title):
-                            IMDbTitlePage(title: title, navigate: push)
+                            IMDbTitlePage(title: title, navigate: push).padding(.horizontal, 24)
                         case .cinemaTitle(let title):
                             CinemaTitlePage(title: title, navigate: push)
                         case .cinemaPerson(let person):
-                            CinemaPersonPage(person: person, navigate: push)
+                            CinemaPersonPage(person: person, navigate: push).padding(.horizontal, 24)
                         }
                     } else if !query.isEmpty {
-                        collectionGrid(title: "Risultati di ricerca", items: visibleItems)
+                        collectionGrid(title: "Risultati di ricerca", items: visibleItems).padding(.horizontal, 24)
                     } else if section == .home && path.isEmpty {
                         homeContent
                     } else {
                         if !path.isEmpty {
-                            breadcrumbs
+                            breadcrumbs.padding(.horizontal, 24)
                         }
                         if let series = path.last, series.kind == "Series" {
                             seriesContent(series)
                         } else {
-                            collectionGrid(title: path.last?.title ?? section.rawValue, items: visibleItems)
+                            collectionGrid(title: path.last?.title ?? section.rawValue, items: visibleItems).padding(.horizontal, 24)
                         }
                     }
                 }
-                .padding(24)
-                .frame(maxWidth: 1700)
                 .frame(maxWidth: .infinity, alignment: .top)
+                .background(alignment: .top) {
+                    if let item = workspaceBackdrop { DetailBackdrop(item: item) }
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -594,7 +604,7 @@ struct LibraryView: View {
     }
 
     private func banner(_ item: MediaItem) -> some View {
-        FeatureBanner(item: item, open: { open(item) }, play: { play(item) })
+        FeatureBanner(item: item, open: { open(item) }, play: { play(item) }, edgeToEdge: true)
     }
 
     private var resumePanel: some View {
@@ -639,6 +649,7 @@ struct LibraryView: View {
                     }
                 }
             }
+            .padding(.horizontal, 24)
         }
     }
 
@@ -689,7 +700,7 @@ struct LibraryView: View {
                 .padding(12).background(LoonaStyle.panel, in: RoundedRectangle(cornerRadius: 15))
             }
         }
-        .background(alignment: .top) { DetailBackdrop(item: series) }
+        .padding(.horizontal, 24)
     }
 
     private func collectionGrid(title: String, items: [MediaItem]) -> some View {

@@ -101,6 +101,7 @@ struct PlaybackInfo: Decodable {
         let TranscodingUrl: String?
         let SupportsDirectStream: Bool?
         let SupportsDirectPlay: Bool?
+        let Bitrate: Int?
         let Container: String?
     }
     let MediaSources: [Source]?

@@ -1,4 +1,40 @@
-# Loona per macOS
+# Loona
+
+Loona dispone del client macOS in Swift e di un client Flutter condiviso per
+Windows, Android, Android TV e Fire TV. I pacchetti vengono prodotti dal workflow
+**Loona builds** su GitHub Actions. Le release su `main` includono il pacchetto
+macOS universale, lo ZIP Windows x64 e l’APK Android universale.
+
+## Windows e Android / TV
+
+Il progetto si trova in `platforms/loona_client`. Richiede Flutter 3.35.7.
+Per Android servono anche Android SDK 36 e NDK 27.0.12077973. Dalla cartella
+del progetto si possono eseguire `flutter pub get`, `flutter test`,
+`flutter build windows --release` su Windows e `flutter build apk --release`
+per Android. L’APK comprende le architetture ARM a 32 e 64 bit e x64 e supporta
+telecomando e avvio dalla schermata TV. Richiede Android 7.0 o successivo.
+I dispositivi Fire TV con versioni precedenti non sono compatibili.
+
+Il client condiviso include connessione Emby, navigazione per film e serie,
+dettagli, cast, suggerimenti esterni, filmografie e lettore integrato. La
+parità con tutte le funzioni del client macOS resta da completare. L’APK di
+test prodotto dalla configurazione predefinita Flutter usa una firma di
+debug. Per la distribuzione stabile e gli aggiornamenti su Android occorre
+una firma di rilascio coerente. Su Android i server devono essere raggiungibili
+via HTTPS con la configurazione predefinita del sistema.
+
+## Qualità di riproduzione
+
+Loona preferisce la riproduzione diretta del file originale e seleziona la
+sorgente con bitrate maggiore fra quelle riproducibili direttamente. Il client
+Flutter usa media_kit con accelerazione hardware quando disponibile e consente
+di scegliere le tracce audio e i sottotitoli. Se la riproduzione diretta fallisce,
+il lettore richiede una conversione al server.
+
+La qualità effettiva dipende da file, rete, server, decoder, schermo e uscita
+audio. HDR, Dolby Vision, audio multicanale e passthrough dipendono dal sistema e
+dall’hardware. La conversione può ridurre la qualità. Verifiche su dispositivi
+reali restano necessarie per queste uscite.
 
 Client indipendente per la propria libreria video e per server Emby con account autorizzato. L’app è gratuita e usa le funzioni esposte dal server secondo i permessi dell’utente. Non modifica il server né sblocca funzioni a pagamento.
 
@@ -15,7 +51,10 @@ Il supporto ai formati dipende da AVFoundation e dagli stream offerti dal server
 
 ## Compilazione su GitHub
 
-Il workflow `macOS build` esegue i test e genera un’app su un runner macOS a ogni push su `main` o `master`, pull request o avvio manuale da **Actions**. Il file `Loona-macOS.zip` è disponibile negli artefatti della esecuzione. Un tag `v*` crea anche una release con lo ZIP.
+Il workflow `Loona builds` esegue i test e genera i pacchetti a ogni push su
+`main` o `master`, pull request o avvio manuale da **Actions**. I pacchetti sono
+disponibili negli artefatti dell’esecuzione. Su `main` e sui tag `v*` il workflow
+crea anche una release, se la versione non esiste ancora.
 
 Il pacchetto è universale per Mac Intel e Apple Silicon e firmato ad hoc. Per distribuire pubblicamente l’app con avvio senza avvisi di Gatekeeper occorrono firma Developer ID e notarizzazione Apple, attualmente non configurate.
 

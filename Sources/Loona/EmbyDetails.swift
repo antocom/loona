@@ -265,9 +265,8 @@ struct MediaDetailPage: View {
                 }
             }
         }
-        .background(alignment: .top) {
-            if !isEpisode { DetailBackdrop(item: item) }
-        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 24)
         .task(id: item.id + "|" + tmdbKey) {
             await metadata.load(item, store: store, tmdbKey: tmdbKey.trimmingCharacters(in: .whitespacesAndNewlines))
         }

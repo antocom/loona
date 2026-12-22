@@ -203,15 +203,15 @@ final class EmbyService {
     func stream(_ item: MediaItem, forceTranscode: Bool = false) async throws -> Stream {
         let profile: [String: Any] = [
             "Name": "Loona macOS",
-            "MaxStreamingBitrate": 40_000_000,
-            "MaxStaticBitrate": 120_000_000,
+            "MaxStreamingBitrate": 1_000_000_000,
+            "MaxStaticBitrate": 1_000_000_000,
             "DirectPlayProfiles": [
                 ["Type": "Video", "Container": "mp4,m4v,mov",
                  "VideoCodec": "h264,hevc", "AudioCodec": "aac,ac3,eac3,mp3,alac"]
             ],
             "TranscodingProfiles": [
                 ["Type": "Video", "Container": "ts", "Protocol": "hls", "Context": "Streaming",
-                 "VideoCodec": "h264", "AudioCodec": "aac", "MaxAudioChannels": "2",
+                 "VideoCodec": "h264", "AudioCodec": "eac3,ac3,aac", "MaxAudioChannels": "8",
                  "MinSegments": 1, "BreakOnNonKeyFrames": true]
             ],
             "SubtitleProfiles": [
@@ -222,9 +222,21 @@ final class EmbyService {
         let data = try await send(endpoint("Items/\(item.id)/PlaybackInfo", [URLQueryItem(name: "UserId", value: userID)]),
                                   body: ["UserId": userID, "IsPlayback": true, "EnableDirectPlay": !forceTranscode,
                                          "EnableDirectStream": !forceTranscode, "EnableTranscoding": true,
+                                         "MaxStreamingBitrate": 1_000_000_000,
                                          "DeviceProfile": profile])
         let info = try JSONDecoder().decode(PlaybackInfo.self, from: data)
-        guard let source = info.MediaSources?.first else {
+        let sources = (info.MediaSources ?? []).enumerated().sorted { lhs, rhs in
+            func preference(_ source: PlaybackInfo.Source) -> Int {
+                if source.SupportsDirectPlay == true { return 2 }
+                if source.SupportsDirectStream == true { return 1 }
+                return 0
+            }
+            let left = preference(lhs.element), right = preference(rhs.element)
+            if left != right { return left > right }
+            if lhs.element.Bitrate != rhs.element.Bitrate { return (lhs.element.Bitrate ?? 0) > (rhs.element.Bitrate ?? 0) }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+        guard let source = sources.first else {
             throw ClientError.message("Emby non ha restituito una sorgente riproducibile" +
                 (info.ErrorCode.map { " (\($0))" } ?? "") + ".")
         }

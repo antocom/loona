@@ -1,0 +1,428 @@
+import 'dart:convert';
+import 'package:http/http.dart' as http;
+
+Map<String, dynamic> object(dynamic value) =>
+    value is Map ? Map<String, dynamic>.from(value) : {};
+List<dynamic> array(dynamic value) => value is List ? value : [];
+String text(dynamic value) => value?.toString() ?? '';
+
+class LoonaItem {
+  final String id, title, type, overview, imdb, logo, backdrop, poster;
+  final int year;
+  final bool external, watched;
+  final double resume;
+  final List<String> cast, directors, genres;
+  final Map<String, dynamic> raw;
+  const LoonaItem({
+    required this.id,
+    required this.title,
+    required this.type,
+    this.overview = '',
+    this.imdb = '',
+    this.logo = '',
+    this.backdrop = '',
+    this.poster = '',
+    this.year = 0,
+    this.external = false,
+    this.watched = false,
+    this.resume = 0,
+    this.cast = const [],
+    this.directors = const [],
+    this.genres = const [],
+    this.raw = const {},
+  });
+
+  factory LoonaItem.emby(Map<String, dynamic> m) {
+    final tags = object(m['ImageTags']);
+    final providers = object(m['ProviderIds']);
+    final user = object(m['UserData']);
+    return LoonaItem(
+      id: text(m['Id']),
+      title: text(m['Name']),
+      type: text(m['Type']),
+      overview: text(m['Overview']),
+      year: (m['ProductionYear'] as num?)?.toInt() ?? 0,
+      imdb: text(providers['Imdb'] ?? providers['IMDb']),
+      logo: tags.containsKey('Logo')
+          ? text(m['Id'])
+          : text(m['ParentLogoItemId']),
+      backdrop: array(m['BackdropImageTags']).isNotEmpty
+          ? text(m['Id'])
+          : text(m['ParentBackdropItemId']),
+      poster: tags.containsKey('Primary') ? text(m['Id']) : '',
+      watched: user['Played'] == true,
+      resume: ((user['PlaybackPositionTicks'] as num?) ?? 0) / 10000000,
+      cast: array(
+        m['People'],
+      ).map((p) => text(object(p)['Name'])).where((s) => s.isNotEmpty).toList(),
+      directors: array(m['People'])
+          .where((p) => object(p)['Type'] == 'Director')
+          .map((p) => text(object(p)['Name']))
+          .toList(),
+      genres: array(m['Genres']).map(text).toList(),
+      raw: m,
+    );
+  }
+
+  factory LoonaItem.cinema(Map<String, dynamic> m) => LoonaItem(
+    id: text(m['id']),
+    imdb: text(m['id']),
+    title: text(m['name']),
+    type: m['type'] == 'series' ? 'Series' : 'Movie',
+    external: true,
+    overview: text(m['description']),
+    year: int.tryParse(text(m['releaseInfo']).split('-').first) ?? 0,
+    poster: text(m['poster']),
+    backdrop: text(m['background']),
+    logo: text(m['logo']),
+    cast: array(m['cast']).map(text).toList(),
+    directors: array(m['director']).map(text).toList(),
+    genres: array(m['genres'] ?? m['genre']).map(text).toList(),
+    raw: m,
+  );
+}
+
+class PlaybackPlan {
+  final Uri url;
+  final String method;
+  final String sourceId, sessionId;
+  const PlaybackPlan(this.url, this.method, this.sourceId, this.sessionId);
+}
+
+class EmbyClient {
+  final http.Client httpClient;
+  EmbyClient({http.Client? client}) : httpClient = client ?? http.Client();
+  Uri? base;
+  String token = '', userId = '';
+  final String deviceId = 'loona-cross-platform';
+
+  Uri endpoint(String path, [Map<String, String> query = const {}]) {
+    final root = base!;
+    final prefix = root.path.replaceFirst(RegExp(r'/+$'), '');
+    return root.replace(
+      path: '$prefix/$path',
+      queryParameters: query.isEmpty ? null : query,
+    );
+  }
+
+  Map<String, String> get headers => {
+    'X-Emby-Authorization':
+        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.6.0"',
+    if (token.isNotEmpty) 'X-Emby-Token': token,
+  };
+
+  Future<Map<String, dynamic>> get(
+    String path, [
+    Map<String, String> query = const {},
+  ]) async {
+    final response = await httpClient
+        .get(endpoint(path, query), headers: headers)
+        .timeout(const Duration(seconds: 30));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception('Emby ha risposto con errore ${response.statusCode}.');
+    }
+    return object(jsonDecode(response.body));
+  }
+
+  Future<Map<String, dynamic>> post(
+    String path,
+    Map<String, dynamic> body, [
+    Map<String, String> query = const {},
+  ]) async {
+    final response = await httpClient
+        .post(
+          endpoint(path, query),
+          headers: {...headers, 'Content-Type': 'application/json'},
+          body: jsonEncode(body),
+        )
+        .timeout(const Duration(seconds: 45));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception('Emby ha risposto con errore ${response.statusCode}.');
+    }
+    return response.body.isEmpty ? {} : object(jsonDecode(response.body));
+  }
+
+  Future<void> login(String address, String username, String password) async {
+    var value = address.trim();
+    if (!value.contains('://')) value = 'https://$value';
+    final uri = Uri.tryParse(value);
+    if (uri == null ||
+        !['http', 'https'].contains(uri.scheme) ||
+        uri.host.isEmpty ||
+        uri.hasQuery ||
+        uri.userInfo.isNotEmpty) {
+      throw Exception('Inserisci un indirizzo HTTP o HTTPS valido.');
+    }
+    base = uri;
+    token = '';
+    userId = '';
+    try {
+      final result = await post('Users/AuthenticateByName', {
+        'Username': username,
+        'Pw': password,
+      });
+      token = text(result['AccessToken']);
+      userId = text(object(result['User'])['Id']);
+      if (token.isEmpty || userId.isEmpty) {
+        throw Exception('Accesso non riuscito.');
+      }
+    } catch (_) {
+      disconnect();
+      rethrow;
+    }
+  }
+
+  void disconnect() {
+    base = null;
+    token = '';
+    userId = '';
+  }
+
+  Future<List<LoonaItem>> items() async {
+    final result = <LoonaItem>[];
+    while (true) {
+      final page = await get('Users/$userId/Items', {
+        'Recursive': 'true',
+        'IncludeItemTypes': 'Movie,Series,Season,Episode',
+        'Fields': 'Overview,ProviderIds,People,Genres',
+        'EnableImages': 'true',
+        'EnableImageTypes': 'Primary,Backdrop,Logo',
+        'EnableUserData': 'true',
+        'SortBy': 'SortName',
+        'StartIndex': '${result.length}',
+        'Limit': '200',
+      });
+      final entries = array(page['Items']);
+      result.addAll(entries.map((e) => LoonaItem.emby(object(e))));
+      if (entries.length < 200 ||
+          result.length >= ((page['TotalRecordCount'] as num?) ?? 1 << 30)) {
+        break;
+      }
+    }
+    return result;
+  }
+
+  Uri? image(LoonaItem item, String kind) {
+    if (item.external) {
+      final value = switch (kind) {
+        'Logo' => item.logo,
+        'Backdrop' => item.backdrop,
+        _ => item.poster,
+      };
+      return Uri.tryParse(value)?.hasScheme == true ? Uri.parse(value) : null;
+    }
+    final id = switch (kind) {
+      'Logo' => item.logo,
+      'Backdrop' => item.backdrop,
+      _ => item.poster,
+    };
+    if (base == null || id.isEmpty) return null;
+    return endpoint(
+      'Items/$id/Images/${kind == 'Backdrop' ? 'Backdrop/0' : kind}',
+      {'maxWidth': kind == 'Backdrop' ? '1920' : '700'},
+    );
+  }
+
+  Future<PlaybackPlan> playback(
+    LoonaItem item, {
+    bool transcode = false,
+  }) async {
+    // Let the server preserve the original streams whenever the player can decode them.
+    final profile = {
+      'Name': 'Loona',
+      'MaxStreamingBitrate': 1000000000,
+      'MaxStaticBitrate': 1000000000,
+      'DirectPlayProfiles': [
+        {
+          'Type': 'Video',
+          'Container': 'mp4,m4v,mov,mkv,webm,ts,m2ts,avi',
+          'VideoCodec': 'h264,hevc,av1,vp9,vp8,mpeg2video,mpeg4',
+          'AudioCodec': 'aac,ac3,eac3,dts,flac,alac,mp3,opus,truehd,pcm_s16le',
+        },
+      ],
+      'TranscodingProfiles': [
+        {
+          'Type': 'Video',
+          'Container': 'ts',
+          'Protocol': 'hls',
+          'Context': 'Streaming',
+          'VideoCodec': 'h264',
+          'AudioCodec': 'aac',
+          'MaxAudioChannels': '8',
+        },
+      ],
+      'SubtitleProfiles': [
+        {'Format': 'vtt', 'Method': 'External'},
+        {'Format': 'srt', 'Method': 'External'},
+      ],
+    };
+    final response = await post(
+      'Items/${item.id}/PlaybackInfo',
+      {
+        'UserId': userId,
+        'IsPlayback': true,
+        'EnableDirectPlay': !transcode,
+        'EnableDirectStream': !transcode,
+        'EnableTranscoding': true,
+        'MaxStreamingBitrate': 1000000000,
+        'DeviceProfile': profile,
+      },
+      {'UserId': userId},
+    );
+    final sources = array(response['MediaSources']).map(object).toList();
+    int rank(Map<String, dynamic> s) => s['SupportsDirectPlay'] == true
+        ? 2
+        : s['SupportsDirectStream'] == true
+        ? 1
+        : 0;
+    sources.sort((a, b) {
+      final order = rank(b).compareTo(rank(a));
+      return order != 0
+          ? order
+          : ((b['Bitrate'] as num?) ?? 0).compareTo(
+              (a['Bitrate'] as num?) ?? 0,
+            );
+    });
+    if (sources.isEmpty) {
+      throw Exception('Nessuna sorgente di riproduzione disponibile.');
+    }
+    final source = sources.first;
+    final id = text(source['Id']);
+    final session = text(response['PlaySessionId']);
+    Uri url;
+    String method;
+    if (!transcode && source['SupportsDirectPlay'] == true) {
+      url = endpoint('Videos/${item.id}/stream', {
+        'Static': 'true',
+        'MediaSourceId': id,
+        if (session.isNotEmpty) 'PlaySessionId': session,
+      });
+      method = 'DirectPlay';
+    } else {
+      final direct = !transcode && source['SupportsDirectStream'] == true
+          ? text(source['DirectStreamUrl']) : '';
+      final provided = direct.isNotEmpty ? direct : text(source['TranscodingUrl']);
+      if (provided.isEmpty) {
+        throw Exception('Emby non ha fornito uno stream compatibile.');
+      }
+      url = base!.resolve(provided);
+      if (url.scheme != base!.scheme ||
+          url.host != base!.host ||
+          url.port != base!.port) {
+        throw Exception('Indirizzo dello stream non valido.');
+      }
+      method = direct.isNotEmpty ? 'DirectStream' : 'Transcode';
+    }
+    return PlaybackPlan(
+      url.replace(queryParameters: {...url.queryParameters, 'api_key': token}),
+      method,
+      id,
+      session,
+    );
+  }
+}
+
+class CinemaCatalog {
+  final http.Client client;
+  CinemaCatalog(this.client);
+  Future<Map<String, dynamic>> fetch(String path) async {
+    final r = await client
+        .get(Uri.parse('https://v3-cinemeta.strem.io/$path'))
+        .timeout(const Duration(seconds: 25));
+    if (r.statusCode != 200) {
+      throw Exception('Catalogo esterno non disponibile.');
+    }
+    return object(jsonDecode(r.body));
+  }
+
+  Future<LoonaItem> title(String id, String type) async {
+    final data = await fetch(
+      'meta/${type == 'Series' ? 'series' : 'movie'}/$id.json',
+    );
+    return LoonaItem.cinema(object(data['meta']));
+  }
+
+  Future<List<LoonaItem>> similar(LoonaItem item) async {
+    if (item.genres.isEmpty) return [];
+    final data = await fetch(
+      'catalog/movie/top/genre=${Uri.encodeComponent(item.genres.first)}.json',
+    );
+    return array(data['metas'])
+        .map((m) => LoonaItem.cinema(object(m)))
+        .where((m) => m.id != item.imdb)
+        .take(24)
+        .toList();
+  }
+}
+
+Uri? catalogArtwork(String imdb, String kind) {
+  if (!RegExp(r'^tt[0-9]+$').hasMatch(imdb)) return null;
+  return Uri.https('images.metahub.space', '/$kind/medium/$imdb/img');
+}
+
+extension CinemaPeople on CinemaCatalog {
+  Future<List<LoonaItem>> directed(List<String> names, String excluding) async {
+    final found = <String, LoonaItem>{};
+    for (final name in names) {
+      final page = await fetch(
+        'catalog/movie/top/search=${Uri.encodeComponent(name)}.json',
+      );
+      final candidates = array(
+        page['metas'],
+      ).take(20).map((e) => LoonaItem.cinema(object(e))).toList();
+      for (var start = 0; start < candidates.length; start += 4) {
+        final full = await Future.wait(
+          candidates.skip(start).take(4).map((item) async {
+            try {
+              return await title(item.id, item.type);
+            } catch (_) {
+              return null;
+            }
+          }),
+        );
+        for (final item in full.whereType<LoonaItem>()) {
+          if (item.id != excluding &&
+              item.directors.any(
+                (n) => n.toLowerCase() == name.toLowerCase(),
+              )) {
+            found[item.id] = item;
+          }
+        }
+      }
+    }
+    return found.values.toList();
+  }
+
+  Future<List<LoonaItem>> personWorks(String name) async {
+    final results = <LoonaItem>[];
+    for (final kind in ['movie', 'series']) {
+      final page = await fetch(
+        'catalog/$kind/top/search=${Uri.encodeComponent(name)}.json',
+      );
+      final candidates = array(
+        page['metas'],
+      ).take(20).map((e) => LoonaItem.cinema(object(e))).toList();
+      for (var start = 0; start < candidates.length; start += 4) {
+        final batch = candidates.skip(start).take(4);
+        final full = await Future.wait(
+          batch.map((item) async {
+            try {
+              return await title(item.id, item.type);
+            } catch (_) {
+              return null;
+            }
+          }),
+        );
+        for (final item in full.whereType<LoonaItem>()) {
+          if ([
+            ...item.cast,
+            ...item.directors,
+          ].any((n) => n.toLowerCase() == name.toLowerCase())) {
+            results.add(item);
+          }
+        }
+      }
+    }
+    return results;
+  }
+}

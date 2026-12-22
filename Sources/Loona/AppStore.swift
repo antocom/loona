@@ -192,7 +192,10 @@ final class AppStore: ObservableObject {
             guard generation == current, !Task.isCancelled else { return }
             stream = remoteStream
             let playerItem = AVPlayerItem(asset: asset)
+            playerItem.preferredPeakBitRate = 0
+            playerItem.preferredMaximumResolution = .zero
             let next = AVPlayer(playerItem: playerItem)
+            next.allowsExternalPlayback = true
             next.volume = Float(volume)
             next.isMuted = muted
             player = next

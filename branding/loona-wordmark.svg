@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="550" height="160" viewBox="0 0 550 160">
+  <defs>
+    <linearGradient id="base" x2="1" y2="1"><stop stop-color="#292345"/><stop offset="1" stop-color="#100f20"/></linearGradient>
+    <linearGradient id="moon" x2=".9" y2="1"><stop stop-color="#c5a5ff"/><stop offset=".52" stop-color="#967bff"/><stop offset="1" stop-color="#56e4d0"/></linearGradient>
+  </defs>
+  <g transform="translate(4 4) scale(.59)">
+    <rect x="4" y="4" width="248" height="248" rx="57" fill="url(#base)"/>
+    <path d="M162 47C111 28 55 65 50 120C45 174 86 209 139 206C166 205 189 191 202 169C162 183 118 159 107 124C96 89 119 57 162 47Z" fill="url(#moon)"/>
+    <path d="M146 83Q143 81 143 86V133Q143 138 147 135L181 113Q185 110 181 107Z" fill="#f3edff"/>
+  </g>
+  <text x="177" y="111" font-family="Helvetica Neue,Helvetica,Arial,sans-serif" font-weight="700" font-size="96" letter-spacing="-5" fill="#c5a5ff">Loona</text>
+</svg>
