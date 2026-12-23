@@ -250,6 +250,13 @@ class PlaybackPlan {
   ]);
 }
 
+class ItemTracks {
+  final List<ServerAudioTrack> audio;
+  final List<ServerSubtitleTrack> subtitles;
+  final int? defaultAudio;
+  const ItemTracks(this.audio, this.subtitles, this.defaultAudio);
+}
+
 class EmbyClient {
   final http.Client httpClient;
   EmbyClient({http.Client? client}) : httpClient = client ?? http.Client();
@@ -269,7 +276,7 @@ class EmbyClient {
 
   Map<String, String> get headers => {
     'X-Emby-Authorization':
-        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.7.0"',
+        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.7.1"',
     if (token.isNotEmpty) 'X-Emby-Token': token,
   };
 
@@ -573,16 +580,19 @@ class EmbyClient {
         {'Format': 'mov_text', 'Method': 'External'},
       ],
     };
+    // -1 means "subtitles off": it must not force a stream selection.
+    final hasSubtitleSelection = subtitleIndex != null && subtitleIndex != -1;
+    final selecting = audioIndex != null || hasSubtitleSelection;
     final response = await post(
       'Items/${item.id}/PlaybackInfo',
       {
         'UserId': userId,
         if (sourceId != null) 'MediaSourceId': sourceId,
         if (audioIndex != null) 'AudioStreamIndex': audioIndex,
-        if (subtitleIndex != null) 'SubtitleStreamIndex': subtitleIndex,
+        if (hasSubtitleSelection) 'SubtitleStreamIndex': subtitleIndex,
         'IsPlayback': true,
-        'EnableDirectPlay': !transcode && audioIndex == null && subtitleIndex == null,
-        'EnableDirectStream': !transcode && audioIndex == null && subtitleIndex == null,
+        'EnableDirectPlay': !transcode && !selecting,
+        'EnableDirectStream': !transcode && !selecting,
         'EnableTranscoding': true,
         'MaxStreamingBitrate': bitrate,
         'DeviceProfile': profile,
@@ -619,7 +629,7 @@ class EmbyClient {
     final session = text(response['PlaySessionId']);
     Uri url;
     String method;
-    if (audioIndex != null || subtitleIndex != null) {
+    if (selecting) {
       final provided = text(source['TranscodingUrl']).isNotEmpty
           ? text(source['TranscodingUrl'])
           : text(source['DirectStreamUrl']);
@@ -638,7 +648,9 @@ class EmbyClient {
               key.toLowerCase() == 'static',
         );
       if (audioIndex != null) query['AudioStreamIndex'] = '$audioIndex';
-      if (subtitleIndex != null) query['SubtitleStreamIndex'] = '$subtitleIndex';
+      if (hasSubtitleSelection) {
+        query['SubtitleStreamIndex'] = '$subtitleIndex';
+      }
       url = url.replace(queryParameters: query);
       method = text(source['TranscodingUrl']).isNotEmpty
           ? 'Transcode'
@@ -706,6 +718,56 @@ class EmbyClient {
               external: object(raw)['IsExternal'] == true,
             ),
       ],
+    );
+  }
+
+  // Read audio and subtitle tracks before playback, without opening a session.
+  Future<ItemTracks> trackOptions(LoonaItem item) async {
+    final response = await post(
+      'Items/${item.id}/PlaybackInfo',
+      {'UserId': userId, 'IsPlayback': false},
+      {'UserId': userId},
+    );
+    final sources = array(response['MediaSources']).map(object).toList();
+    final source =
+        sources.where((s) => s['SupportsDirectPlay'] == true).firstOrNull ??
+        sources.where((s) => s['SupportsDirectStream'] == true).firstOrNull ??
+        sources.firstOrNull;
+    final streams = array(source?['MediaStreams']).map(object);
+    final audio = [
+      for (final raw in streams)
+        if (raw['Type'] == 'Audio' && raw['Index'] is num)
+          ServerAudioTrack(
+            (raw['Index'] as num).toInt(),
+            [
+              text(raw['DisplayTitle']),
+              text(raw['Language']),
+              text(raw['Codec']),
+            ].where((s) => s.isNotEmpty).join(' · '),
+            raw['IsDefault'] == true,
+            text(raw['Language']).toLowerCase(),
+          ),
+    ];
+    final subtitles = [
+      for (final raw in streams)
+        if (raw['Type'] == 'Subtitle' && raw['Index'] is num)
+          ServerSubtitleTrack(
+            index: (raw['Index'] as num).toInt(),
+            label: [
+              text(raw['DisplayTitle']),
+              text(raw['Language']),
+              text(raw['Codec']).toUpperCase(),
+            ].where((value) => value.isNotEmpty).join(' · '),
+            language: text(raw['Language']).toLowerCase(),
+            isDefault: raw['IsDefault'] == true,
+            external: raw['IsExternal'] == true,
+          ),
+    ];
+    return ItemTracks(
+      audio,
+      subtitles,
+      audio.where((t) => t.isDefault).firstOrNull?.index ??
+          audio.firstOrNull?.index,
     );
   }
 }

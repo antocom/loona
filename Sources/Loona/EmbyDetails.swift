@@ -217,12 +217,15 @@ struct MediaDetailPage: View {
     @EnvironmentObject var store: AppStore
     let item: MediaItem
     let navigate: (DetailRoute) -> Void
-    let play: () -> Void
+    let play: (Int?, Int?) -> Void
     let openSeason: () -> Void
     let remove: () -> Void
     @StateObject private var metadata = DetailMetadata()
     @AppStorage("tmdbAPIKey") private var tmdbKey = ""
     @State private var updatingWatched = false
+    @State private var trackOptions: EmbyService.TrackOptions?
+    @State private var audioChoice: Int?
+    @State private var subtitleChoice: Int = -1
 
     private var isEpisode: Bool { item.kind == "Episode" }
     private var canOpenSeason: Bool {
@@ -275,6 +278,85 @@ struct MediaDetailPage: View {
         .task(id: item.id + "|" + tmdbKey) {
             await metadata.load(item, store: store, tmdbKey: tmdbKey.trimmingCharacters(in: .whitespacesAndNewlines))
         }
+        .task(id: item.id + "|tracks") {
+            guard item.isRemote, ["Movie", "Episode", "Video"].contains(item.kind),
+                  let options = try? await store.emby.trackOptions(item.id),
+                  !Task.isCancelled else { return }
+            trackOptions = options
+            let savedAudio = UserDefaults.standard.object(forKey: "audioTrack:\(item.id)") as? Int
+            audioChoice = options.audio.first(where: { $0.id == savedAudio })?.id ?? options.defaultAudio
+            let savedSubtitle = UserDefaults.standard.object(forKey: "subtitleTrack:\(item.id)") as? Int
+            subtitleChoice = options.subtitles.contains(where: { $0.id == savedSubtitle }) ? (savedSubtitle ?? -1) : -1
+        }
+    }
+
+    private var audioLabel: String {
+        trackOptions?.audio.first(where: { $0.id == audioChoice })?.name ?? "Predefinito"
+    }
+
+    private var subtitleLabel: String {
+        guard subtitleChoice != -1,
+              let track = trackOptions?.subtitles.first(where: { $0.id == subtitleChoice }) else { return "Disattivati" }
+        return track.name
+    }
+
+    private func startPlayback() {
+        if item.isRemote {
+            if let audio = audioChoice { UserDefaults.standard.set(audio, forKey: "audioTrack:\(item.id)") }
+            if trackOptions != nil { UserDefaults.standard.set(subtitleChoice, forKey: "subtitleTrack:\(item.id)") }
+        }
+        play(audioChoice, subtitleChoice)
+    }
+
+    @ViewBuilder private var trackSelectors: some View {
+        let options = trackOptions
+        if item.isRemote, let options, options.audio.count > 1 || !options.subtitles.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                if options.audio.count > 1 {
+                    Menu {
+                        Text("Traccia audio")
+                        Divider()
+                        ForEach(options.audio) { track in
+                            Button { audioChoice = track.id } label: {
+                                Text((audioChoice == track.id ? "✓ " : "") + track.name)
+                            }
+                        }
+                    } label: {
+                        selectorLabel("waveform", "Audio", audioLabel)
+                    }.menuStyle(.borderlessButton)
+                }
+                if !options.subtitles.isEmpty {
+                    Menu {
+                        Text("Sottotitoli")
+                        Divider()
+                        Button { subtitleChoice = -1 } label: {
+                            Text((subtitleChoice == -1 ? "✓ " : "") + "Disattivati")
+                        }
+                        ForEach(options.subtitles) { track in
+                            Button { subtitleChoice = track.id } label: {
+                                Text((subtitleChoice == track.id ? "✓ " : "") + track.name)
+                            }
+                        }
+                    } label: {
+                        selectorLabel("captions.bubble", "Sottotitoli", subtitleLabel)
+                    }.menuStyle(.borderlessButton)
+                }
+            }
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(LoonaStyle.text)
+        }
+    }
+
+    private func selectorLabel(_ symbol: String, _ title: String, _ value: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol)
+            Text("\(title): \(value)").lineLimit(1).truncationMode(.tail)
+            Image(systemName: "chevron.down").font(.system(size: 9))
+        }
+        .padding(.horizontal, 10)
+        .frame(maxWidth: 250, minHeight: 32, alignment: .leading)
+        .background(LoonaStyle.surface, in: Capsule())
+        .overlay(Capsule().strokeBorder(.white.opacity(0.08)))
     }
 
     private var movieLayout: some View {
@@ -286,6 +368,7 @@ struct MediaDetailPage: View {
                 Text(detailSubtitle).font(.system(size: 16, weight: .medium)).foregroundStyle(LoonaStyle.text.opacity(0.85))
                 ratingBadges
                 actions
+                trackSelectors
             }
             .frame(minHeight: 340, alignment: .bottomLeading)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -317,7 +400,7 @@ struct MediaDetailPage: View {
     }
 
     private var episodePreview: some View {
-        Button(action: play) {
+        Button(action: startPlayback) {
             ZStack {
                 ArtworkView(item: item, backdrop: true)
                 LinearGradient(colors: [.clear, LoonaStyle.background.opacity(0.85)], startPoint: .center, endPoint: .bottom)
@@ -361,6 +444,7 @@ struct MediaDetailPage: View {
             }
             ratingBadges
             actions
+            trackSelectors
         }
         .padding(18).frame(maxWidth: .infinity, alignment: .leading)
         .background(LoonaStyle.panel, in: RoundedRectangle(cornerRadius: 17))
@@ -379,7 +463,7 @@ struct MediaDetailPage: View {
 
     private var actions: some View {
         HStack(spacing: 9) {
-            Button(action: play) {
+            Button(action: startPlayback) {
                 Label((item.position ?? 0) > 0 && !item.watched ? "Riprendi" : "Riproduci", systemImage: "play.fill")
             }.buttonStyle(LoonaActionStyle(primary: true))
             Button {

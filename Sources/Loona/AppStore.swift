@@ -11,6 +11,7 @@ struct PlayerTrack: Identifiable {
     let name: String
     var serverIndex: Int? = nil
     var textSubtitle = false
+    var isDefault = false
 }
 
 @MainActor
@@ -44,6 +45,8 @@ final class AppStore: ObservableObject {
     @Published var subtitleError: String?
     private var subtitleRequest = UUID()
     var playbackSourceID: String? { stream?.sourceID }
+    var selectedAudioIndex: Int? { selectedServerAudio }
+    var selectedSubtitleIndex: Int? { selectedServerSubtitle }
     var hasSubtitleOverlay: Bool {
         !externalCues.isEmpty || (subtitleGroup != nil && subtitleSelection != nil)
     }
@@ -61,6 +64,7 @@ final class AppStore: ObservableObject {
     private var stream: EmbyService.Stream?
     private var selectedServerAudio: Int?
     private var selectedServerSubtitle: Int?
+    private var defaultAudioIndex: Int?
     private var observer: Any?
     private var endObserver: NSObjectProtocol?
     private var failureObserver: NSObjectProtocol?
@@ -373,6 +377,7 @@ final class AppStore: ObservableObject {
             }
             audioTracks = entries("Audio")
             subtitleTracks = entries("Subtitle")
+            defaultAudioIndex = tracks.first { $0.type == "Audio" && $0.IsDefault == true }?.Index
             audioSelection = selectedServerAudio ?? tracks.first { $0.type == "Audio" && $0.IsDefault == true }?.Index
             subtitleSelection = selectedServerSubtitle == -1 ? nil : selectedServerSubtitle
             selectedServerAudio = audioSelection
@@ -385,7 +390,11 @@ final class AppStore: ObservableObject {
                     guard let index = track.Index else { return nil }
                     return (index, track.Language)
                 }
-                if let mapping = AudioTrackMatching.mapping(server: server, options: group.options.map(\.extendedLanguageTag)) {
+                // Same number of tracks: keep their file order if languages cannot be matched.
+                let byLanguage = AudioTrackMatching.mapping(server: server, options: group.options.map(\.extendedLanguageTag))
+                let byOrder = server.count == group.options.count
+                    ? Dictionary(uniqueKeysWithValues: zip(server.map(\.0), group.options.indices)) : nil
+                if let mapping = byLanguage ?? byOrder {
                     audioGroup = group
                     serverAudioOptions = mapping.mapValues { group.options[$0] }
                     if let option = audioGroup.flatMap({ item.currentMediaSelection.selectedMediaOption(in: $0) }),
@@ -427,8 +436,11 @@ final class AppStore: ObservableObject {
         let wasPaused = playbackPhase == .paused
         let sourceID = playbackSourceID
         let cues = externalCues, name = externalSubtitleName, selection = subtitleSelection
+        // Selecting the default audio again needs no server-side stream change.
+        let chosenAudio = (audio != nil && audio == defaultAudioIndex) ? nil : audio
+        let chosenSubtitle = (subtitle == nil || subtitle == -1) ? nil : subtitle
         Task {
-            await play(item, audioIndex: audio, subtitleIndex: subtitle, sourceID: sourceID)
+            await play(item, audioIndex: chosenAudio, subtitleIndex: chosenSubtitle, sourceID: sourceID)
             if preserveText && !cues.isEmpty {
                 externalCues = cues
                 externalSubtitleName = name
@@ -453,12 +465,16 @@ final class AppStore: ObservableObject {
         subtitleSelection = nil
         externalCues = cues
         externalSubtitleName = subtitle.title
-        if selectedServerSubtitle != nil && selectedServerSubtitle != -1 {
+        let audioChange = selectedServerAudio != nil && selectedServerAudio != defaultAudioIndex
+        if audioChange || (selectedServerSubtitle != nil && selectedServerSubtitle != -1) {
             restartWithTracks(audio: selectedServerAudio, subtitle: -1, preserveText: true)
         }
     }
 
     func selectAudio(_ index: Int) {
+        if let id = playingItem?.id {
+            UserDefaults.standard.set(index, forKey: "audioTrack:\(id)")
+        }
         if let group = audioGroup, let option = serverAudioOptions[index],
            let item = player?.currentItem {
             item.select(option, in: group)
@@ -476,6 +492,9 @@ final class AppStore: ObservableObject {
     }
 
     func selectSubtitle(_ index: Int?) {
+        if let id = playingItem?.id {
+            UserDefaults.standard.set(index ?? -1, forKey: "subtitleTrack:\(id)")
+        }
         subtitleRequest = UUID()
         subtitleError = nil
         externalCues = []
@@ -492,7 +511,8 @@ final class AppStore: ObservableObject {
                         guard generation == current, subtitleRequest == request else { return }
                         externalCues = cues
                         subtitleSelection = index
-                        if selectedServerSubtitle != -1 {
+                        let audioChange = selectedServerAudio != nil && selectedServerAudio != defaultAudioIndex
+                        if audioChange || (selectedServerSubtitle != nil && selectedServerSubtitle != -1) {
                             restartWithTracks(audio: selectedServerAudio, subtitle: -1, preserveText: true)
                         }
                     } catch {
@@ -646,6 +666,7 @@ final class AppStore: ObservableObject {
         audioGroup = nil
         serverAudioOptions = [:]
         subtitleGroup = nil
+        defaultAudioIndex = nil
         audioTracks = []
         subtitleTracks = []
         audioSelection = nil

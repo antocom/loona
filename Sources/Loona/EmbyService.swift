@@ -21,7 +21,7 @@ final class EmbyService {
 
     private func request(_ url: URL, body: [String: Any]? = nil) throws -> URLRequest {
         var req = URLRequest(url: url)
-        req.setValue("Emby Client=\"Loona\", Device=\"Mac\", DeviceId=\"\(deviceID)\", Version=\"0.1.0\"", forHTTPHeaderField: "X-Emby-Authorization")
+        req.setValue("Emby Client=\"Loona\", Device=\"Mac\", DeviceId=\"\(deviceID)\", Version=\"0.7.1\"", forHTTPHeaderField: "X-Emby-Authorization")
         if !token.isEmpty { req.setValue(token, forHTTPHeaderField: "X-Emby-Token") }
         if let body {
             req.httpMethod = "POST"
@@ -180,7 +180,7 @@ final class EmbyService {
         guard let song = songs.Items.first else { return nil }
         return try await send(endpoint("Audio/\(song.Id)/stream", [
             URLQueryItem(name: "Static", value: "true"),
-            URLQueryItem(name: "MediaSourceId", value: song.Id)
+            URLQueryItem(name: "MediaSourceId", value: "mediasource_\(song.Id)")
         ]))
     }
 
@@ -190,6 +190,33 @@ final class EmbyService {
         let sessionID: String?
         let method: String
         let tracks: [EmbyMediaTrack]
+    }
+
+    struct TrackOptions {
+        let audio: [PlayerTrack]
+        let subtitles: [PlayerTrack]
+        let defaultAudio: Int?
+    }
+
+    // Read audio and subtitle tracks before playback, without opening a session.
+    func trackOptions(_ itemID: String) async throws -> TrackOptions {
+        let data = try await send(endpoint("Items/\\(itemID)/PlaybackInfo", [URLQueryItem(name: "UserId", value: userID)]),
+                                  body: ["UserId": userID, "IsPlayback": false])
+        let info = try JSONDecoder().decode(PlaybackInfo.self, from: data)
+        let sources = info.MediaSources ?? []
+        let source = sources.first(where: { $0.SupportsDirectPlay == true })
+            ?? sources.first(where: { $0.SupportsDirectStream == true }) ?? sources.first
+        let streams = source?.MediaStreams ?? []
+        func entries(_ type: String) -> [PlayerTrack] {
+            streams.filter { $0.type == type }.compactMap { track in
+                guard let index = track.Index else { return nil }
+                return PlayerTrack(id: index, name: track.name, serverIndex: index,
+                                   textSubtitle: track.isText, isDefault: track.IsDefault == true)
+            }
+        }
+        let audio = entries("Audio")
+        return TrackOptions(audio: audio, subtitles: entries("Subtitle"),
+                            defaultAudio: audio.first(where: { $0.isDefault })?.id ?? audio.first?.id)
     }
 
     private func playbackURL(_ value: String) throws -> URL {
@@ -236,7 +263,9 @@ final class EmbyService {
                 ["Format": "vtt", "Method": "Hls"]
             ]
         ]
-        let selecting = audioIndex != nil || subtitleIndex != nil
+        // -1 means "no subtitles". It must not force a stream selection on the server.
+        let chosenSubtitle = (subtitleIndex ?? -1) == -1 ? nil : subtitleIndex
+        let selecting = audioIndex != nil || chosenSubtitle != nil
         var body: [String: Any] = [
             "UserId": userID, "IsPlayback": true, "EnableDirectPlay": !forceTranscode && !selecting,
             "EnableDirectStream": !forceTranscode && !selecting, "EnableTranscoding": true,
@@ -244,7 +273,7 @@ final class EmbyService {
         ]
         if let sourceID { body["MediaSourceId"] = sourceID }
         if let audioIndex { body["AudioStreamIndex"] = audioIndex }
-        body["SubtitleStreamIndex"] = subtitleIndex ?? -1
+        body["SubtitleStreamIndex"] = chosenSubtitle ?? -1
         let data = try await send(endpoint("Items/\(item.id)/PlaybackInfo", [URLQueryItem(name: "UserId", value: userID)]), body: body)
         let info = try JSONDecoder().decode(PlaybackInfo.self, from: data)
         let sources = (info.MediaSources ?? []).enumerated().sorted { lhs, rhs in
@@ -278,13 +307,15 @@ final class EmbyService {
             }
             var parts = URLComponents(url: try playbackURL(relative), resolvingAgainstBaseURL: true)!
             var query = parts.queryItems ?? []
-            let overrides: [String: Int?] = ["AudioStreamIndex": audioIndex, "SubtitleStreamIndex": subtitleIndex ?? -1]
-            for (key, value) in overrides {
-                guard let value else { continue }
-                query.removeAll { $0.name.caseInsensitiveCompare(key) == .orderedSame }
-                query.append(URLQueryItem(name: key, value: String(value)))
+            // Emby answers 500 on HLS segments when AudioStreamIndex is a
+            // non-default track and SubtitleStreamIndex=-1 is in the URL.
+            // Send SubtitleStreamIndex only when a subtitle is really selected.
+            query.removeAll {
+                let name = $0.name.lowercased()
+                return name == "audiostreamindex" || name == "subtitlestreamindex" || name == "static"
             }
-            query.removeAll { $0.name.caseInsensitiveCompare("Static") == .orderedSame }
+            if let audioIndex { query.append(URLQueryItem(name: "AudioStreamIndex", value: String(audioIndex))) }
+            if let chosenSubtitle { query.append(URLQueryItem(name: "SubtitleStreamIndex", value: String(chosenSubtitle))) }
             parts.queryItems = query
             guard let selectedURL = parts.url else { throw ClientError.message("Stream non valido.") }
             url = selectedURL

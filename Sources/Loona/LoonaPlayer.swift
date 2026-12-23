@@ -245,6 +245,9 @@ struct PlayerScreen: View {
                     if let current = store.audioTracks.first(where: { $0.id == store.audioSelection }) {
                         Text("Attivo: " + current.name)
                         Divider()
+                    } else {
+                        Text("Attivo: predefinito")
+                        Divider()
                     }
                     if store.audioTracks.isEmpty { Text("Nessuna traccia audio disponibile") }
                     ForEach(store.audioTracks) { track in
@@ -252,8 +255,7 @@ struct PlayerScreen: View {
                             store.selectAudio(track.id)
                             reveal()
                         } label: {
-                            if store.audioSelection == track.id { Label(track.name, systemImage: "checkmark") }
-                            else { Text(track.name) }
+                            Text((store.audioSelection == track.id ? "✓ " : "") + track.name)
                         }
                     }
                 } label: {
@@ -262,29 +264,25 @@ struct PlayerScreen: View {
                         .background(.white.opacity(0.10), in: Capsule())
                 }.menuStyle(.borderlessButton).fixedSize()
                 Menu {
-                    if let current = store.subtitleTracks.first(where: { $0.id == store.subtitleSelection }) {
-                        Text("Attivo: " + current.name)
-                        Divider()
-                    }
+                    Text("Attivo: " + (store.externalSubtitleName
+                        ?? store.subtitleTracks.first(where: { $0.id == store.subtitleSelection })?.name
+                        ?? "Disattivati"))
+                    Divider()
                     Button {
                         store.selectSubtitle(nil)
                         reveal()
                     } label: {
-                        if store.subtitleSelection == nil && store.externalSubtitleName == nil {
-                            Label("Disattivati", systemImage: "checkmark")
-                        } else { Text("Disattivati") }
+                        Text((store.subtitleSelection == nil && store.externalSubtitleName == nil ? "✓ " : "") + "Disattivati")
                     }
                     ForEach(store.subtitleTracks) { track in
                         Button {
                             store.selectSubtitle(track.id)
                             reveal()
                         } label: {
-                            if store.subtitleSelection == track.id && store.externalSubtitleName == nil {
-                                Label(track.name, systemImage: "checkmark")
-                            } else { Text(track.name) }
+                            Text((store.subtitleSelection == track.id && store.externalSubtitleName == nil ? "✓ " : "") + track.name)
                         }
                     }
-                    if let name = store.externalSubtitleName { Label(name, systemImage: "checkmark") }
+                    if let name = store.externalSubtitleName { Text("✓ " + name) }
                     Divider()
                     Button("Aspetto sottotitoli…") { subtitleStyleVisible = true; reveal() }
                     Button("Sincronizza sottotitoli…") {

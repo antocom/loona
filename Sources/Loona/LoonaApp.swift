@@ -219,14 +219,14 @@ struct LibraryView: View {
         activeSeasonID = episode.seasonID
     }
 
-    private func play(_ item: MediaItem) {
+    private func play(_ item: MediaItem, audioIndex: Int? = nil, subtitleIndex: Int? = nil) {
         guard !showingPlayer else { return }
         startingPlayback = true
         themePlayer.stop()
         showingPlayer = true
         playbackTask = Task {
             defer { startingPlayback = false }
-            await store.play(item)
+            await store.play(item, audioIndex: audioIndex, subtitleIndex: subtitleIndex)
         }
     }
 
@@ -245,7 +245,11 @@ struct LibraryView: View {
             item.watched = false
         }
         playbackTask?.cancel()
-        playbackTask = Task { await store.play(item, forceTranscode: item.isRemote) }
+        playbackTask = Task {
+            await store.play(item, forceTranscode: item.isRemote,
+                             audioIndex: store.selectedAudioIndex,
+                             subtitleIndex: store.selectedSubtitleIndex)
+        }
     }
 
     var body: some View {
@@ -502,7 +506,10 @@ struct LibraryView: View {
                             } else if item.kind == "Season" && item.isContainer {
                                 collectionGrid(title: item.title, items: LibraryCatalog.children(of: item, in: store.remote))
                             } else {
-                                MediaDetailPage(item: item, navigate: push, play: { play(item) },
+                                MediaDetailPage(item: item, navigate: push,
+                                    play: { audio, subtitle in
+                                        play(item, audioIndex: audio, subtitleIndex: subtitle)
+                                    },
                                     openSeason: { openSeason(for: item) },
                                     remove: {
                                         store.removeLocal(item)

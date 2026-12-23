@@ -2733,11 +2733,15 @@ class _DetailPageState extends State<DetailPage>
   StreamSubscription<String>? themeErrors;
   int themeGeneration = 0;
   Directory? themeTempDir;
+  ItemTracks? trackOptions;
+  int? audioChoice;
+  int subtitleChoice = -1;
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     load();
+    loadTracks();
   }
 
   @override
@@ -2958,6 +2962,206 @@ class _DetailPageState extends State<DetailPage>
           PlaybackPage(item: item, emby: widget.emby, tv: widget.tv),
     ),
   );
+
+  Future<void> loadTracks() async {
+    if (item.external || !['Movie', 'Episode'].contains(item.type)) return;
+    try {
+      final options = await widget.emby.trackOptions(item);
+      final prefs = await SharedPreferences.getInstance();
+      final savedAudio = int.tryParse(
+        prefs.getString('audioTrack:${item.id}') ?? '',
+      );
+      final savedSubtitle = int.tryParse(
+        prefs.getString('subtitleTrack:${item.id}') ?? '',
+      );
+      if (!mounted) return;
+      setState(() {
+        trackOptions = options;
+        audioChoice =
+            options.audio
+                .where((t) => t.index == savedAudio)
+                .firstOrNull
+                ?.index ??
+            options.defaultAudio;
+        subtitleChoice = options.subtitles.any((t) => t.index == savedSubtitle)
+            ? (savedSubtitle ?? -1)
+            : -1;
+      });
+    } catch (_) {}
+  }
+
+  String get audioChoiceLabel {
+    final options = trackOptions;
+    if (options == null) return 'Predefinito';
+    return options.audio
+            .where((t) => t.index == audioChoice)
+            .firstOrNull
+            ?.label ??
+        'Predefinito';
+  }
+
+  String get subtitleChoiceLabel {
+    final options = trackOptions;
+    if (options == null || subtitleChoice == -1) return 'Disattivati';
+    return options.subtitles
+            .where((t) => t.index == subtitleChoice)
+            .firstOrNull
+            ?.label ??
+        'Disattivati';
+  }
+
+  Widget _trackButton(String label, IconData icon, VoidCallback onTap) =>
+      FocusTile(
+        radius: 999,
+        ringColor: accent,
+        focusScale: 1.04,
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+          decoration: BoxDecoration(
+            color: surface,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: line),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 17, color: textMuted),
+              const SizedBox(width: 7),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 320),
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              const Icon(Icons.expand_more_rounded, size: 18, color: textMuted),
+            ],
+          ),
+        ),
+      );
+
+  Widget _choiceRow(String label, bool selected) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 9),
+    child: Row(
+      children: [
+        SizedBox(
+          width: 24,
+          child: selected
+              ? const Icon(Icons.check_circle_rounded, size: 19, color: accent)
+              : null,
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            label,
+            style: TextStyle(
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  Future<void> _chooseAudio() async {
+    final options = trackOptions;
+    if (options == null) return;
+    final choice = await showDialog<int>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Traccia audio'),
+        content: SizedBox(
+          width: 460,
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              for (final track in options.audio)
+                FocusTile(
+                  autofocus: track.index == audioChoice,
+                  selected: track.index == audioChoice,
+                  radius: 10,
+                  onTap: () => Navigator.pop(dialogContext, track.index),
+                  child: _choiceRow(
+                    track.label.isEmpty ? 'Audio ${track.index}' : track.label,
+                    track.index == audioChoice,
+                  ),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Annulla'),
+          ),
+        ],
+      ),
+    );
+    if (choice == null || !mounted) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('audioTrack:${item.id}', '$choice');
+    if (!mounted) return;
+    setState(() => audioChoice = choice);
+  }
+
+  Future<void> _chooseSubtitle() async {
+    final options = trackOptions;
+    if (options == null) return;
+    final choice = await showDialog<int>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Sottotitoli'),
+        content: SizedBox(
+          width: 460,
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              FocusTile(
+                autofocus: subtitleChoice == -1,
+                selected: subtitleChoice == -1,
+                radius: 10,
+                onTap: () => Navigator.pop(dialogContext, -1),
+                child: _choiceRow('Disattivati', subtitleChoice == -1),
+              ),
+              for (final track in options.subtitles)
+                FocusTile(
+                  selected: subtitleChoice == track.index,
+                  radius: 10,
+                  onTap: () => Navigator.pop(dialogContext, track.index),
+                  child: _choiceRow(
+                    track.label.isEmpty
+                        ? 'Sottotitolo ${track.index}'
+                        : track.label,
+                    subtitleChoice == track.index,
+                  ),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Annulla'),
+          ),
+        ],
+      ),
+    );
+    if (choice == null || !mounted) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('subtitleTrack:${item.id}', '$choice');
+    if (choice == -1) {
+      await prefs.setString('preferredSubtitleLanguage', '__off');
+    }
+    if (!mounted) return;
+    setState(() => subtitleChoice = choice);
+  }
 
   Widget _ratingBadge(
     IconData icon,
@@ -3274,6 +3478,31 @@ class _DetailPageState extends State<DetailPage>
                         SonarrAddButton(item: item),
                     ],
                   ),
+                  if (!item.external &&
+                      trackOptions != null &&
+                      ['Movie', 'Episode'].contains(item.type) &&
+                      (trackOptions!.audio.length > 1 ||
+                          trackOptions!.subtitles.isNotEmpty)) ...[
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [
+                        if (trackOptions!.audio.length > 1)
+                          _trackButton(
+                            'Audio: $audioChoiceLabel',
+                            Icons.graphic_eq_rounded,
+                            _chooseAudio,
+                          ),
+                        if (trackOptions!.subtitles.isNotEmpty)
+                          _trackButton(
+                            'Sottotitoli: $subtitleChoiceLabel',
+                            Icons.subtitles_rounded,
+                            _chooseSubtitle,
+                          ),
+                      ],
+                    ),
+                  ],
                   if (item.overview.isNotEmpty) ...[
                     _sectionTitle('Trama'),
                     Text(
@@ -4006,7 +4235,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
               ? preferredSubtitleTrack.index
               : null;
       final chooseAudio = selectedServerAudio != null;
-      final chooseSubtitle = selectedServerSubtitle != null;
+      final chooseSubtitle =
+          selectedServerSubtitle != null && selectedServerSubtitle != -1;
       if (chooseAudio || chooseSubtitle) {
         plan = await openPlan(
           audioIndex: chooseAudio ? selectedServerAudio : null,
