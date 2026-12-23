@@ -4,6 +4,8 @@ import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
@@ -54,7 +56,31 @@ class MainActivity : FlutterActivity() {
         )
     }
 
+    @Suppress("DEPRECATION")
+    private fun signatureDigests(packageInfo: android.content.pm.PackageInfo): Set<String> {
+        val signatures: Array<Signature>? = packageInfo.signatures
+        if (signatures == null || signatures.isEmpty()) return emptySet()
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        return signatures.map { sig ->
+            digest.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun apkMatchesCurrentSignature(path: String): Boolean {
+        return try {
+            val archive = packageManager.getPackageArchiveInfo(path, PackageManager.GET_SIGNATURES)
+                ?: return false
+            val installed = packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+            val next = signatureDigests(archive)
+            next.isNotEmpty() && next == signatureDigests(installed)
+        } catch (_: Exception) {
+            true
+        }
+    }
+
     private fun installApk(path: String, requestPermission: Boolean): String {
+        if (!apkMatchesCurrentSignature(path)) return "signature_mismatch"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
             if (requestPermission) {
                 try {

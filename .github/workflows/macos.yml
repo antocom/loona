@@ -66,11 +66,15 @@ jobs:
       - uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools platforms;android-36 build-tools;35.0.0 build-tools;36.0.0 ndk;27.0.12077973 cmake;3.22.1'
-      - name: Cache Android signing keystore
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: loona-android-debug-keystore-v1
+      - name: Decode Android signing keystore
+        env:
+          LOONA_KEYSTORE_BASE64: ${{ secrets.LOONA_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$LOONA_KEYSTORE_BASE64" ]; then
+            echo "Missing LOONA_KEYSTORE_BASE64 secret" >&2
+            exit 1
+          fi
+          echo "$LOONA_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/loona-release.jks"
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.35.7'
@@ -79,6 +83,16 @@ jobs:
       - run: flutter analyze --no-pub
       - run: flutter test --no-pub
       - run: flutter build apk --release --no-pub
+        env:
+          LOONA_KEYSTORE_PATH: ${{ runner.temp }}/loona-release.jks
+          LOONA_KEYSTORE_PASSWORD: ${{ secrets.LOONA_KEYSTORE_PASSWORD }}
+          LOONA_KEY_ALIAS: ${{ secrets.LOONA_KEY_ALIAS }}
+          LOONA_KEY_PASSWORD: ${{ secrets.LOONA_KEY_PASSWORD }}
+      - name: Verify APK signature
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER=$(ls -d "$SDK"/build-tools/*/apksigner | sort -V | tail -1)
+          "$APKSIGNER" verify --print-certs build/app/outputs/flutter-apk/app-release.apk
       - name: Name Android and TV package
         run: cp build/app/outputs/flutter-apk/app-release.apk Loona-Android-FireTV.apk
       - uses: actions/upload-artifact@v4

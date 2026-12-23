@@ -1,7 +1,7 @@
 name: loona
 description: Loona media client for Windows, Android and TV.
 publish_to: none
-version: 0.6.7+15
+version: 0.6.8+16
 environment:
   sdk: '>=3.9.0 <4.0.0'
 dependencies:

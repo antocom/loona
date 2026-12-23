@@ -207,6 +207,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   Timer? updateTimer;
   String? notifiedTag;
   String? pendingApkPath;
+  Uri? pendingApkUrl;
+  Uri? pendingPageUrl;
   bool checkingUpdates = false;
   @override
   void initState() {
@@ -240,9 +242,53 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         'requestPermission': false,
       });
       if (outcome == 'started') pendingApkPath = null;
+      if (outcome == 'signature_mismatch') {
+        pendingApkPath = null;
+        await showSignatureMismatchDialog(
+          pendingApkUrl ?? Uri.parse('https://github.com/antocom/loona/releases/latest'),
+          pendingPageUrl ?? Uri.parse('https://github.com/antocom/loona/releases/latest'),
+        );
+      }
     } catch (_) {
       // The install dialog stays available from the update notice.
     }
+  }
+
+  Future<void> showSignatureMismatchDialog(Uri apkUrl, Uri pageUrl) async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Serve una reinstallazione'),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: SingleChildScrollView(
+            child: Text(
+              'Questa versione ha una firma diversa da quella installata, quindi Android non la può sostituire da solo.\n\n'
+              'Su Fire TV disinstalla Loona, poi installa di nuovo $loonaApkAsset con Downloader usando questo link:\n\n'
+              '$apkUrl\n\n'
+              'Da questa versione in poi gli aggiornamenti interni funzionano.',
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: apkUrl.toString()));
+              if (dialogContext.mounted) Navigator.pop(dialogContext);
+            },
+            child: const Text('Copia link'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              await launchUrl(apkUrl, mode: LaunchMode.externalApplication);
+              if (dialogContext.mounted) Navigator.pop(dialogContext);
+            },
+            child: const Text('Apri download'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> checkUpdates({bool manual = false}) async {
@@ -417,11 +463,17 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         Navigator.of(context, rootNavigator: true).pop();
       }
       pendingApkPath = file.path;
+      pendingApkUrl = url;
+      pendingPageUrl = release.page;
       final outcome = await channel.invokeMethod<String>(
         'installApk',
         {'path': file.path, 'requestPermission': true},
       );
       if (outcome == 'started') pendingApkPath = null;
+      if (outcome == 'signature_mismatch') {
+        pendingApkPath = null;
+        await showSignatureMismatchDialog(url, release.page);
+      }
       if (outcome == 'permission' && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(

@@ -30,11 +30,27 @@ android {
         versionName = flutter.versionName
     }
 
+    val keystorePath = System.getenv("LOONA_KEYSTORE_PATH")
+    val hasReleaseKey = !keystorePath.isNullOrBlank() && file(keystorePath).exists()
+    signingConfigs {
+        if (hasReleaseKey) {
+            create("release") {
+                storeFile = file(keystorePath!!)
+                storePassword = System.getenv("LOONA_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("LOONA_KEY_ALIAS")
+                keyPassword = System.getenv("LOONA_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // Use the stable release key in CI so updates install over older builds.
+            signingConfig = if (hasReleaseKey) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }
