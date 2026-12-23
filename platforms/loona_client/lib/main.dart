@@ -2694,6 +2694,13 @@ class _SonarrAddButtonState extends State<SonarrAddButton> {
   );
 }
 
+class ThemeUnavailable implements Exception {
+  final String message;
+  const ThemeUnavailable(this.message);
+  @override
+  String toString() => message;
+}
+
 class DetailPage extends StatefulWidget {
   final LoonaItem item;
   final EmbyClient emby;
@@ -2764,6 +2771,12 @@ class _DetailPageState extends State<DetailPage>
       final response = await http
           .get(url, headers: widget.emby.headers)
           .timeout(const Duration(seconds: 20));
+      if (response.statusCode == 404 &&
+          response.body.contains('Could not find a part of the path')) {
+        throw const ThemeUnavailable(
+          'Tema musicale non disponibile: il server Emby non trova il file sul suo disco.',
+        );
+      }
       if (response.statusCode < 200 ||
           response.statusCode >= 300 ||
           response.bodyBytes.isEmpty) {
@@ -2827,6 +2840,11 @@ class _DetailPageState extends State<DetailPage>
             ? Media(Uri.file(file.path).toString())
             : Media(url.toString(), httpHeaders: widget.emby.headers),
       );
+    } on ThemeUnavailable catch (error) {
+      if (generation == themeGeneration) {
+        stopTheme();
+        if (mounted) setState(() => themeMessage = error.message);
+      }
     } catch (error) {
       if (generation == themeGeneration) {
         stopTheme();
@@ -4030,13 +4048,29 @@ class _PlaybackPageState extends State<PlaybackPage> {
     }
   }
 
+  Future<String> playbackFailureMessage(Uri url) async {
+    try {
+      final response = await http
+          .get(
+            url,
+            headers: {...widget.emby.headers, 'Range': 'bytes=0-1024'},
+          )
+          .timeout(const Duration(seconds: 10));
+      if (response.statusCode == 404 &&
+          response.body.contains('Could not find a part of the path')) {
+        return 'Il server Emby non trova il file sul suo disco. Controlla il disco del server.';
+      }
+    } catch (_) {}
+    return 'Riproduzione non riuscita. Verifica il server e il formato.';
+  }
+
   Future<void> recover() async {
     if (!mounted || recovering) return;
     if (retried || plan?.method == 'Transcode') {
-      setState(
-        () => error =
-            'Riproduzione non riuscita. Verifica il server e il formato.',
-      );
+      final message = plan != null
+          ? await playbackFailureMessage(plan!.url)
+          : 'Riproduzione non riuscita. Verifica il server e il formato.';
+      if (mounted) setState(() => error = message);
       return;
     }
     retried = true;
