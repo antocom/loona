@@ -165,6 +165,7 @@ void main() {
     client.base = Uri.parse('https://example.test');
     final theme = await client.seriesTheme('series');
     expect(theme?.path, '/Audio/theme/stream');
+    expect(theme?.queryParameters['MediaSourceId'], 'mediasource_theme');
     client.httpClient.close();
   });
   test('TV playback sends the device codec profile', () async {

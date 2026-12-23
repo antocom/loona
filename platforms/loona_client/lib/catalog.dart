@@ -269,7 +269,7 @@ class EmbyClient {
 
   Map<String, String> get headers => {
     'X-Emby-Authorization':
-        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.6.9"',
+        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.7.0"',
     if (token.isNotEmpty) 'X-Emby-Token': token,
   };
 
@@ -506,7 +506,7 @@ class EmbyClient {
     if (song.isEmpty) return null;
     return endpoint('Audio/$song/stream', {
       'Static': 'true',
-      'MediaSourceId': song,
+      'MediaSourceId': 'mediasource_$song',
       'api_key': token,
     });
   }
