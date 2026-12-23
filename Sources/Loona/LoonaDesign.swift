@@ -373,7 +373,7 @@ struct LoonaPreferences: View {
     @AppStorage("navigationLayout") private var layoutRaw = NavigationLayout.top.rawValue
     @AppStorage("hasChosenNavigationLayout") private var hasChosen = false
     @AppStorage("seriesThemeEnabled") private var themeEnabled = true
-    @AppStorage("seriesThemeVolume") private var themeVolume = 0.25
+    @AppStorage("seriesThemeVolume") private var themeVolume = 0.6
     private var selection: Binding<NavigationLayout> {
         Binding(get: { NavigationLayout(rawValue: layoutRaw) ?? .top },
                 set: { layoutRaw = $0.rawValue; hasChosen = true })
@@ -403,9 +403,9 @@ struct LoonaPreferences: View {
                     .foregroundStyle(LoonaStyle.muted)
                 HStack {
                     Image(systemName: "speaker.wave.1")
-                    Slider(value: $themeVolume, in: 0...1) { Text("Volume tema") }
+                    Slider(value: $themeVolume, in: 0...2) { Text("Volume tema") }
                     Image(systemName: "speaker.wave.3")
-                    Text("\(Int(themeVolume * 100))%").monospacedDigit()
+                    Text("\(Int(themeVolume * 100))%").monospacedDigit().frame(minWidth: 44, alignment: .trailing)
                 }.disabled(!themeEnabled)
             }
             } else if tab == 2 {

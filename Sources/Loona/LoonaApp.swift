@@ -97,7 +97,7 @@ struct LibraryView: View {
     @StateObject private var themePlayer = SeriesThemePlayer()
     @ObservedObject private var updates = ReleaseUpdates.shared
     @AppStorage("seriesThemeEnabled") private var themeEnabled = true
-    @AppStorage("seriesThemeVolume") private var themeVolume = 0.25
+    @AppStorage("seriesThemeVolume") private var themeVolume = 0.6
     @AppStorage("navigationLayout") private var layoutRaw = NavigationLayout.top.rawValue
     @AppStorage("hasChosenNavigationLayout") private var hasChosen = false
     @State private var welcomeLayout: NavigationLayout = .top

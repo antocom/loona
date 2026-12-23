@@ -201,6 +201,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   static const sessionKey = 'emby.session';
   bool tv = false;
   bool themeEnabled = true;
+  double themeVolume = 0.6;
   String navigationLayout = 'automatic';
   List<String> savedServers = [];
   final updates = ReleaseUpdates();
@@ -508,6 +509,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   Future<void> loadPreferences() async {
     final prefs = await SharedPreferences.getInstance();
     themeEnabled = prefs.getBool('seriesThemeEnabled') ?? true;
+    themeVolume = prefs.getDouble('seriesThemeVolume') ?? 0.6;
     navigationLayout = prefs.getString('navigationLayout') ?? 'automatic';
     address.text = prefs.getString('server') ?? '';
     savedServers =
@@ -722,6 +724,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   Future<void> showPreferences() async {
     var selectedLayout = navigationLayout;
     var selectedTheme = themeEnabled;
+    var selectedVolume = themeVolume;
     Widget dialogButton(String label, VoidCallback onTap, {bool primary = false}) =>
         FocusTile(
           radius: 12,
@@ -751,7 +754,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         title: const Text('Preferenze'),
         content: SizedBox(
           width: 480,
-          height: 330,
+          height: 400,
           child: StatefulBuilder(
             builder: (context, refresh) => ListView(
               children: [
@@ -845,7 +848,34 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                     ),
                   ),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.volume_up_rounded, size: 20, color: textMuted),
+                      Expanded(
+                        child: Slider(
+                          value: selectedVolume.clamp(0.0, 1.0),
+                          label: '${(selectedVolume * 100).round()}%',
+                          onChanged: (value) =>
+                              refresh(() => selectedVolume = value),
+                        ),
+                      ),
+                      Text(
+                        '${(selectedVolume * 100).round()}%',
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                    ],
+                  ),
+                ),
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(8, 0, 8, 8),
+                  child: Text(
+                    'Volume del tema musicale',
+                    style: TextStyle(fontSize: 12, color: textMuted),
+                  ),
+                ),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.end,
                   children: [
@@ -859,6 +889,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                       () => Navigator.pop(dialogContext, {
                         'layout': selectedLayout,
                         'theme': selectedTheme,
+                        'volume': selectedVolume,
                       }),
                       primary: true,
                     ),
@@ -874,9 +905,14 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('navigationLayout', selectedLayout);
     await prefs.setBool('seriesThemeEnabled', result['theme']! as bool);
+    await prefs.setDouble(
+      'seriesThemeVolume',
+      result['volume']! as double,
+    );
     setState(() {
       navigationLayout = selectedLayout;
       themeEnabled = result['theme']! as bool;
+      themeVolume = result['volume']! as double;
     });
   }
 
@@ -954,6 +990,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
           library: items,
           tv: tv,
           themeEnabled: themeEnabled,
+          themeVolume: themeVolume,
         ),
       ),
     );
@@ -2706,6 +2743,7 @@ class DetailPage extends StatefulWidget {
   final EmbyClient emby;
   final List<LoonaItem> library;
   final bool tv, themeEnabled;
+  final double themeVolume;
   const DetailPage({
     super.key,
     required this.item,
@@ -2713,6 +2751,7 @@ class DetailPage extends StatefulWidget {
     required this.library,
     this.tv = false,
     this.themeEnabled = true,
+    this.themeVolume = 0.6,
   });
   @override
   State<DetailPage> createState() => _DetailPageState();
@@ -2836,7 +2875,7 @@ class _DetailPageState extends State<DetailPage>
           setState(() => themeMessage = 'Tema musicale: $message');
         }
       });
-      await next.setVolume(25);
+      await next.setVolume(widget.themeVolume.clamp(0.0, 1.0) * 100);
       await next.setPlaylistMode(PlaylistMode.single);
       if (!mounted || generation != themeGeneration) return;
       await next.open(
