@@ -1,9 +1,9 @@
 # Loona
 
 Loona dispone del client macOS in Swift e di un client Flutter condiviso per
-Windows, Android, Android TV e Fire TV. I pacchetti vengono prodotti dal workflow
+Windows, Android, Android TV, Fire TV e iPad/iOS. I pacchetti vengono prodotti dal workflow
 **Loona builds** su GitHub Actions. Le release su `main` includono il pacchetto
-macOS universale, lo ZIP Windows x64 e l’APK Android universale.
+macOS universale, lo ZIP Windows x64, l’APK Android universale e l’IPA iOS senza firma.
 
 ## Windows e Android / TV
 
@@ -22,6 +22,16 @@ test prodotto dalla configurazione predefinita Flutter usa una firma di
 debug. Per la distribuzione stabile e gli aggiornamenti su Android occorre
 una firma di rilascio coerente. Su Android i server devono essere raggiungibili
 via HTTPS con la configurazione predefinita del sistema.
+
+## iPad e iOS
+
+Il client Flutter include il progetto `platforms/loona_client/ios` con bundle
+`com.antocom.loona` e richiede iOS o iPadOS 13.0 o successivo (iPad Air 2 e
+iPad più recenti). L’IPA pubblicato nella release non è firmato: per installarlo
+su un iPad occorre firmarlo con il proprio Apple ID, per esempio con Xcode
+(aprire `ios/Runner.xcworkspace`, scegliere il proprio team e il dispositivo)
+oppure con Sideloadly o AltStore. L’aggiornamento in-app su iOS apre la pagina
+della release, perché iOS non consente di installare pacchetti da soli.
 
 ## Qualità di riproduzione
 
