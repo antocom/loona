@@ -4,10 +4,7 @@ import Foundation
 
 @MainActor
 final class SeriesThemePlayer: ObservableObject {
-    private var engine: AVAudioEngine?
-    private var node: AVAudioPlayerNode?
-    private var equalizer: AVAudioUnitEQ?
-    private var file: AVAudioFile?
+    private var player: AVAudioPlayer?
     private var tempURL: URL?
     private var generation = UUID()
     private var volume: Double = 0.6
@@ -18,33 +15,18 @@ final class SeriesThemePlayer: ObservableObject {
         let current = UUID()
         generation = current
         guard let data = try? await service.seriesThemeData(seriesID),
+              !data.isEmpty,
               !Task.isCancelled, generation == current else { return }
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("loona-theme-\(current.uuidString).audio")
+            .appendingPathComponent("loona-theme-\(current.uuidString).\(Self.fileExtension(for: data))")
         do {
             try data.write(to: url)
-            let next = try AVAudioFile(forReading: url)
-            let nextEngine = AVAudioEngine()
-            let nextNode = AVAudioPlayerNode()
-            let nextEQ = AVAudioUnitEQ(numberOfBands: 0)
-            nextEngine.attach(nextNode)
-            nextEngine.attach(nextEQ)
-            nextEngine.connect(nextNode, to: nextEQ, format: next.processingFormat)
-            nextEngine.connect(nextEQ, to: nextEngine.mainMixerNode, format: next.processingFormat)
-            let frames = AVAudioFrameCount(next.length)
-            guard frames > 0,
-                  let buffer = AVAudioPCMBuffer(pcmFormat: next.processingFormat, frameCapacity: frames)
-            else { throw CocoaError(.fileReadCorruptFile) }
-            try next.read(into: buffer)
-            applyGain(nextEQ, volume: volume)
-            nextEngine.prepare()
-            try nextEngine.start()
-            await nextNode.scheduleBuffer(buffer, at: nil, options: .loops)
-            nextNode.play()
-            engine = nextEngine
-            node = nextNode
-            equalizer = nextEQ
-            file = next
+            let next = try AVAudioPlayer(contentsOf: url)
+            next.numberOfLoops = -1
+            next.volume = Float(min(1, max(0, volume)))
+            next.prepareToPlay()
+            guard next.play() else { throw CocoaError(.fileReadCorruptFile) }
+            player = next
             tempURL = url
         } catch {
             try? FileManager.default.removeItem(at: url)
@@ -53,24 +35,28 @@ final class SeriesThemePlayer: ObservableObject {
 
     func setVolume(_ volume: Double) {
         self.volume = volume
-        if let equalizer { applyGain(equalizer, volume: volume) }
+        player?.volume = Float(min(1, max(0, volume)))
     }
 
     func stop() {
         generation = UUID()
-        node?.stop()
-        engine?.stop()
-        node = nil
-        engine = nil
-        equalizer = nil
-        file = nil
+        player?.stop()
+        player = nil
         if let tempURL { try? FileManager.default.removeItem(at: tempURL) }
         tempURL = nil
     }
 
-    private func applyGain(_ equalizer: AVAudioUnitEQ, volume: Double) {
-        let clamped = min(2, max(0, volume))
-        let decibels = clamped <= 0.001 ? -96 : 20 * log10(clamped)
-        equalizer.globalGain = Float(min(24, max(-96, decibels)))
+    private static func fileExtension(for data: Data) -> String {
+        let bytes = [UInt8](data.prefix(12))
+        func matches(_ offset: Int, _ text: String) -> Bool {
+            let expected = Array(text.utf8)
+            guard bytes.count >= offset + expected.count else { return false }
+            return Array(bytes[offset..<(offset + expected.count)]) == expected
+        }
+        if matches(0, "fLaC") { return "flac" }
+        if matches(0, "OggS") { return "ogg" }
+        if matches(0, "RIFF") { return "wav" }
+        if matches(4, "ftyp") { return "m4a" }
+        return "mp3"
     }
 }

@@ -293,6 +293,7 @@ struct LibraryView: View {
                 HStack(spacing: 12) {
                     Image(systemName: "arrow.down.circle.fill").foregroundStyle(LoonaStyle.accent)
                     Text("Loona \(release.version) disponibile").foregroundStyle(LoonaStyle.text)
+                    Button("Aggiorna") { Task { await updates.installAvailableUpdate() } }
                     Button("Dettagli") { showUtility(.web(release.page)); updates.dismiss() }
                     Button { updates.dismiss() } label: { Image(systemName: "xmark") }
                         .help("Chiudi avviso")
@@ -325,6 +326,11 @@ struct LibraryView: View {
         }
         .onChange(of: store.connected) { connected in
             if !connected { detailRoutes = [] }
+        }
+        .overlay {
+            if updates.updating || updates.updateError != nil {
+                UpdateProgressOverlay()
+            }
         }
         .overlay(alignment: .top) {
             if let error = store.error {

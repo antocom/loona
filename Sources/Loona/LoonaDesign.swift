@@ -160,9 +160,10 @@ struct MediaCard: View {
             ArtworkView(item: item)
                 .aspectRatio(0.72, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 13))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 13).strokeBorder(.white.opacity(hovered ? 0.30 : 0.07))
-                }
+                .shadow(color: hovered ? LoonaStyle.accent.opacity(0.55) : .clear,
+                        radius: hovered ? 18 : 0)
+                .scaleEffect(hovered ? 1.03 : 1)
+                .animation(.easeOut(duration: 0.16), value: hovered)
                 .overlay(alignment: .topTrailing) {
                     if item.watched {
                         Image(systemName: "checkmark.circle.fill").foregroundStyle(LoonaStyle.mint)
@@ -403,7 +404,7 @@ struct LoonaPreferences: View {
                     .foregroundStyle(LoonaStyle.muted)
                 HStack {
                     Image(systemName: "speaker.wave.1")
-                    Slider(value: $themeVolume, in: 0...2) { Text("Volume tema") }
+                    Slider(value: $themeVolume, in: 0...1) { Text("Volume tema") }
                     Image(systemName: "speaker.wave.3")
                     Text("\(Int(themeVolume * 100))%").monospacedDigit().frame(minWidth: 44, alignment: .trailing)
                 }.disabled(!themeEnabled)
@@ -461,10 +462,48 @@ struct ReleaseUpdatePreferences: View {
                 .buttonStyle(LoonaActionStyle(primary: true)).disabled(updates.checking)
             if !updates.status.isEmpty { Text(updates.status).foregroundStyle(LoonaStyle.muted) }
             if let release = updates.available {
+                Button("Aggiorna a Loona \(release.version)") {
+                    Task { await updates.installAvailableUpdate() }
+                }.buttonStyle(LoonaActionStyle(primary: true)).disabled(updates.updating)
                 Button("Apri versione \(release.version)") {
                     NotificationCenter.default.post(name: .openLoonaWeb, object: release.page)
                 }.buttonStyle(LoonaActionStyle())
             }
         }
+    }
+}
+
+struct UpdateProgressOverlay: View {
+    @ObservedObject private var updates = ReleaseUpdates.shared
+    @State private var glow = false
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.62).ignoresSafeArea()
+            VStack(spacing: 16) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 40))
+                    .foregroundStyle(LoonaStyle.accent)
+                    .scaleEffect(glow ? 1.08 : 0.94)
+                    .animation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true), value: glow)
+                Text("Aggiornamento a Loona \(updates.available?.version ?? "")")
+                    .font(.system(size: 17, weight: .bold)).foregroundStyle(LoonaStyle.text)
+                if let error = updates.updateError {
+                    Text(error).font(.system(size: 13)).foregroundStyle(.orange)
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    Button("Chiudi") { updates.clearUpdateError() }
+                        .buttonStyle(LoonaActionStyle(primary: true))
+                } else {
+                    ProgressView(value: updates.progress ?? 0)
+                        .progressViewStyle(.linear).tint(LoonaStyle.accent)
+                        .animation(.easeInOut(duration: 0.25), value: updates.progress)
+                    Text(updates.updateMessage).font(.system(size: 13)).foregroundStyle(LoonaStyle.muted)
+                }
+            }
+            .padding(26).frame(width: 360)
+            .background(LoonaStyle.panel, in: RoundedRectangle(cornerRadius: 20))
+            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.08)))
+            .shadow(color: LoonaStyle.accent.opacity(0.35), radius: 34)
+        }
+        .onAppear { glow = true }
     }
 }

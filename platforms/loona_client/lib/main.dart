@@ -324,8 +324,10 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                 onPressed: () => Navigator.pop(dialogContext),
                 child: const Text('Più tardi'),
               ),
-              if (defaultTargetPlatform == TargetPlatform.android &&
-                  release.androidApk != null)
+              if ((defaultTargetPlatform == TargetPlatform.android &&
+                      release.androidApk != null) ||
+                  (defaultTargetPlatform == TargetPlatform.windows &&
+                      release.windowsZip != null))
                 FilledButton(
                   onPressed: () {
                     Navigator.pop(dialogContext);
@@ -383,8 +385,14 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   }
 
   Future<void> installUpdate(LoonaRelease release) async {
-    final url = release.androidApk;
-    if (url == null) return;
+    final androidUrl = release.androidApk;
+    final windowsUrl = release.windowsZip;
+    final isAndroid =
+        defaultTargetPlatform == TargetPlatform.android && androidUrl != null;
+    final isWindows =
+        defaultTargetPlatform == TargetPlatform.windows && windowsUrl != null;
+    if (!isAndroid && !isWindows) return;
+    final url = isAndroid ? androidUrl! : windowsUrl!;
     const channel = MethodChannel('com.antocom.loona/device');
     final progress = ValueNotifier<double?>(null);
     final status = ValueNotifier<String>('Scarico Loona ${release.version}…');
@@ -432,12 +440,14 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       ),
     );
     try {
-      final dir = await channel.invokeMethod<String>('updateCacheDirectory');
+      final dir = isAndroid
+          ? await channel.invokeMethod<String>('updateCacheDirectory')
+          : (await Directory.systemTemp.createTemp('loona-update')).path;
       if (dir == null || dir.isEmpty) {
         throw Exception('Cartella non disponibile');
       }
       final file = File(
-        '$dir${Platform.pathSeparator}loona-${release.version}.apk',
+        '$dir${Platform.pathSeparator}loona-${release.version}${isAndroid ? '.apk' : '.zip'}',
       );
       if (await file.exists()) await file.delete();
       final response = await client.send(http.Request('GET', url));
@@ -458,6 +468,12 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       sink = null;
       if (cancelled) {
         if (await file.exists()) await file.delete();
+        return;
+      }
+      if (isWindows) {
+        progress.value = 1;
+        status.value = 'Installo Loona ${release.version}…';
+        await installWindowsUpdate(dir, file);
         return;
       }
       if (dialogOpen && mounted) {
@@ -494,7 +510,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'Download non riuscito. Controlla la connessione e riprova.',
+              'Aggiornamento non riuscito. Controlla la connessione e riprova.',
             ),
           ),
         );
@@ -505,6 +521,64 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         await sink?.close();
       } catch (_) {}
     }
+  }
+
+  Future<void> installWindowsUpdate(String dir, File archive) async {
+    final sep = Platform.pathSeparator;
+    final extracted = Directory('$dir${sep}extracted');
+    if (await extracted.exists()) await extracted.delete(recursive: true);
+    String q(String value) => value.replaceAll("'", "''");
+    final command =
+        "Expand-Archive -LiteralPath '${q(archive.path)}' "
+        "-DestinationPath '${q(extracted.path)}' -Force";
+    final result = await Process.run('powershell', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-Command',
+      command,
+    ]);
+    if (result.exitCode != 0) {
+      throw Exception('Estrazione non riuscita');
+    }
+    final currentExe = File(Platform.resolvedExecutable);
+    final name = currentExe.uri.pathSegments.last;
+    File? nextExe;
+    await for (final entity in extracted.list(recursive: true)) {
+      if (entity is File && entity.uri.pathSegments.last == name) {
+        nextExe = entity;
+        break;
+      }
+    }
+    if (nextExe == null) {
+      throw Exception('Eseguibile di Loona non trovato nel pacchetto');
+    }
+    final source = '${nextExe.parent.path}$sep*';
+    final script = File('$dir${sep}loona-update.ps1');
+    await script.writeAsString(
+      "\$ErrorActionPreference = 'Stop'\n"
+      'try { Wait-Process -Id $pid -Timeout 60 -ErrorAction SilentlyContinue } catch {}\n'
+      'Start-Sleep -Milliseconds 800\n'
+      "Copy-Item -Path '${q(source)}' -Destination '${q(currentExe.parent.path)}' -Recurse -Force\n"
+      "Start-Process -FilePath '${q(currentExe.path)}'\n"
+      "Remove-Item -LiteralPath '${q(dir)}' -Recurse -Force -ErrorAction SilentlyContinue\n",
+      flush: true,
+    );
+    await Process.start(
+      'powershell',
+      [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-WindowStyle',
+        'Hidden',
+        '-File',
+        script.path,
+      ],
+      mode: ProcessStartMode.detached,
+    );
+    exit(0);
   }
 
   Future<void> loadPreferences() async {
@@ -2014,22 +2088,34 @@ class _FocusTileState extends State<FocusTile> {
               duration: const Duration(milliseconds: 120),
               curve: Curves.easeOutCubic,
               decoration: BoxDecoration(
-                color: focused
-                    ? widget.ringColor.withValues(alpha: .16)
-                    : widget.selected
-                    ? accent.withValues(alpha: .16)
-                    : hovered
-                    ? Colors.white.withValues(alpha: .06)
-                    : Colors.transparent,
+                color: Colors.transparent,
                 borderRadius: BorderRadius.circular(widget.radius),
-                border: Border.all(
-                  color: focused
-                      ? widget.ringColor
-                      : widget.selected
-                      ? accent.withValues(alpha: .4)
-                      : Colors.transparent,
-                  width: 2,
-                ),
+                boxShadow: [
+                  if (focused)
+                    BoxShadow(
+                      color: widget.ringColor.withValues(alpha: .55),
+                      blurRadius: 22,
+                      spreadRadius: 2,
+                    ),
+                  if (focused)
+                    BoxShadow(
+                      color: widget.ringColor.withValues(alpha: .28),
+                      blurRadius: 42,
+                      spreadRadius: 6,
+                    ),
+                  if (!focused && widget.selected)
+                    BoxShadow(
+                      color: accent.withValues(alpha: .38),
+                      blurRadius: 18,
+                      spreadRadius: 1,
+                    ),
+                  if (!focused && !widget.selected && hovered)
+                    BoxShadow(
+                      color: Colors.white.withValues(alpha: .16),
+                      blurRadius: 18,
+                      spreadRadius: 1,
+                    ),
+                ],
               ),
               padding: const EdgeInsets.all(4),
               child: widget.child,
