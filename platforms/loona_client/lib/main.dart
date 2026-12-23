@@ -1442,6 +1442,86 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                     ),
                   ],
                 )
+              : tv
+              ? Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                  child: SizedBox(
+                    height: 56,
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Image(
+                                image: AssetImage(
+                                  'assets/branding/loona-icon.png',
+                                ),
+                                width: 30,
+                                height: 30,
+                              ),
+                              const SizedBox(width: 8),
+                              const Text(
+                                'Loona',
+                                style: TextStyle(
+                                  fontSize: 21,
+                                  color: accent,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: -.4,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (int i = 0; i < nav.length; i++)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 4),
+                                child: navButton(
+                                  nav[i],
+                                  [
+                                    Icons.home_rounded,
+                                    Icons.movie_rounded,
+                                    Icons.tv_rounded,
+                                  ][i],
+                                ),
+                              ),
+                          ],
+                        ),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              actionButton(
+                                'Preferenze',
+                                Icons.settings_rounded,
+                                showPreferences,
+                              ),
+                              actionButton(
+                                'Altro',
+                                Icons.more_horiz_rounded,
+                                showTvMenu,
+                              ),
+                              const SizedBox(width: 6),
+                              const Text(
+                                'v$loonaVersion',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  color: Color(0x80a1a7b8),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
               : Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,
@@ -1478,26 +1558,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                           ),
                         ),
                       const Spacer(),
-                      if (tv) ...[
-                        actionButton(
-                          'Preferenze',
-                          Icons.settings_rounded,
-                          showPreferences,
-                        ),
-                        actionButton(
-                          'Altro',
-                          Icons.more_horiz_rounded,
-                          showTvMenu,
-                        ),
-                        const SizedBox(width: 4),
-                        const Text(
-                          'v$loonaVersion',
-                          style: TextStyle(
-                            fontSize: 10,
-                            color: Color(0x80a1a7b8),
-                          ),
-                        ),
-                      ] else ...[
+                      ...[
                         actionButton(
                           'Aggiornamenti',
                           Icons.system_update_alt_rounded,
@@ -1587,6 +1648,93 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
               ),
             ],
           );
+          if (tv) {
+            final topPad = MediaQuery.paddingOf(context).top;
+            return Stack(
+              children: [
+                Positioned.fill(
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 180),
+                    switchInCurve: Curves.easeOut,
+                    switchOutCurve: Curves.easeIn,
+                    child: KeyedSubtree(
+                      key: ValueKey('section-$section'),
+                      child: grid,
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: DecoratedBox(
+                    decoration: const BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Color(0xf20b0d16),
+                          Color(0xb30b0d16),
+                          Color(0x000b0d16),
+                        ],
+                        stops: [0, .72, 1],
+                      ),
+                    ),
+                    child: SafeArea(bottom: false, child: navigation),
+                  ),
+                ),
+                if (busy)
+                  const Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: LinearProgressIndicator(minHeight: 2),
+                  ),
+                if (error.isNotEmpty)
+                  Positioned(
+                    top: topPad + 62,
+                    left: 0,
+                    right: 0,
+                    child: Center(
+                      child: Container(
+                        constraints: const BoxConstraints(maxWidth: 720),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xe61b1f30),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: Colors.orangeAccent.withValues(alpha: .4),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.error_outline,
+                              size: 18,
+                              color: Colors.orangeAccent,
+                            ),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                error,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  color: Colors.orangeAccent,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          }
           return side
               ? Row(
                   children: [
@@ -1993,8 +2141,8 @@ class _LibraryGridState extends State<LibraryGrid> {
     ].join('  ·  ');
   }
 
-  Widget hero(LoonaItem item) => SizedBox(
-    height: 310,
+  Widget tvHero(LoonaItem item, double height) => SizedBox(
+    height: height,
     child: Stack(
       fit: StackFit.expand,
       children: [
@@ -2009,8 +2157,12 @@ class _LibraryGridState extends State<LibraryGrid> {
             gradient: LinearGradient(
               begin: Alignment.centerLeft,
               end: Alignment.centerRight,
-              colors: [Color(0xf00b0d16), Color(0x660b0d16), Color(0x000b0d16)],
-              stops: [0, .55, 1],
+              colors: [
+                Color(0xe60b0d16),
+                Color(0x8c0b0d16),
+                Color(0x1a0b0d16),
+              ],
+              stops: [0, .5, 1],
             ),
           ),
         ),
@@ -2019,54 +2171,70 @@ class _LibraryGridState extends State<LibraryGrid> {
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
-              colors: [Color(0x000b0d16), Color(0x000b0d16), ink],
-              stops: [0, .55, 1],
+              colors: [
+                Color(0xcc0b0d16),
+                Color(0x000b0d16),
+                Color(0x000b0d16),
+                ink,
+              ],
+              stops: [0, .3, .68, 1],
             ),
           ),
         ),
         Positioned(
-          left: 28,
-          right: 720,
-          bottom: 18,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                item.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 34,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -.5,
-                  height: 1.1,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                heroMeta(item),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 15,
-                  color: Color(0xccf3f1fb),
-                ),
-              ),
-              if (item.overview.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                Text(
-                  item.overview,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 14.5,
-                    height: 1.4,
-                    color: textMuted,
+          left: 56,
+          right: 56,
+          bottom: 28,
+          child: Align(
+            alignment: Alignment.bottomLeft,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 700),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    item.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 42,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -.8,
+                      height: 1.05,
+                      color: textMain,
+                      shadows: [
+                        Shadow(color: Color(0xcc000000), blurRadius: 18),
+                      ],
+                    ),
                   ),
-                ),
-              ],
-            ],
+                  const SizedBox(height: 10),
+                  Text(
+                    heroMeta(item),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xffd9d5f2),
+                    ),
+                  ),
+                  if (item.overview.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      item.overview,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        height: 1.42,
+                        color: Color(0xffc7cad8),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ),
         ),
       ],
@@ -2079,15 +2247,22 @@ class _LibraryGridState extends State<LibraryGrid> {
     bool autofocus = false,
   }) {
     if (values.isEmpty) return [];
-    final width = tv ? 200.0 : 164.0;
+    final width = tv ? 178.0 : 164.0;
     return [
-      SliverToBoxAdapter(child: SectionTitle(title)),
+      SliverToBoxAdapter(
+        child: SectionTitle(
+          title,
+          padding: tv
+              ? const EdgeInsets.fromLTRB(44, 18, 44, 10)
+              : const EdgeInsets.fromLTRB(22, 26, 22, 12),
+        ),
+      ),
       SliverToBoxAdapter(
         child: SizedBox(
           height: TitleTile.extentHeight(width),
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
+            padding: EdgeInsets.symmetric(horizontal: tv ? 44 : 16),
             itemCount: values.length.clamp(0, 12),
             separatorBuilder: (_, _) => const SizedBox(width: 10),
             itemBuilder: (_, index) => SizedBox(
@@ -2108,18 +2283,48 @@ class _LibraryGridState extends State<LibraryGrid> {
 
   @override
   Widget build(BuildContext context) {
-    final heroData = tv ? heroItem : null;
-    return CustomScrollView(
-    slivers: [
-      if (heroData != null) SliverToBoxAdapter(child: hero(heroData)),
+    final slivers = _slivers(context);
+    if (!tv) return CustomScrollView(slivers: slivers);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final heroHeight = (constraints.maxHeight * .5).clamp(320.0, 480.0);
+        final current = heroItem;
+        return Column(
+          children: [
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 240),
+              switchInCurve: Curves.easeOut,
+              child: current == null
+                  ? SizedBox(height: heroHeight)
+                  : KeyedSubtree(
+                      key: ValueKey('hero-${current.id}'),
+                      child: tvHero(current, heroHeight),
+                    ),
+            ),
+            Expanded(child: CustomScrollView(slivers: slivers)),
+          ],
+        );
+      },
+    );
+  }
+
+  List<Widget> _slivers(BuildContext context) {
+    return [
       if (widget.continueWatching.isNotEmpty) ...[
-        const SliverToBoxAdapter(child: SectionTitle('Continua a guardare')),
+        SliverToBoxAdapter(
+          child: SectionTitle(
+            'Continua a guardare',
+            padding: tv
+                ? const EdgeInsets.fromLTRB(44, 18, 44, 10)
+                : const EdgeInsets.fromLTRB(22, 26, 22, 12),
+          ),
+        ),
         SliverToBoxAdapter(
           child: SizedBox(
-            height: tv ? 184 : 164,
+            height: tv ? 170 : 164,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
+              padding: EdgeInsets.symmetric(horizontal: tv ? 44 : 16),
               itemCount: widget.continueWatching.length,
               separatorBuilder: (_, _) => const SizedBox(width: 10),
               itemBuilder: (_, index) => ResumeTile(
@@ -2144,11 +2349,13 @@ class _LibraryGridState extends State<LibraryGrid> {
       ...recentShelf('Ultime serie aggiunte', widget.latestSeries),
       SliverToBoxAdapter(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(22, 28, 22, 14),
+          padding: tv
+              ? const EdgeInsets.fromLTRB(44, 18, 44, 10)
+              : const EdgeInsets.fromLTRB(22, 28, 22, 14),
           child: Text(
             widget.title,
-            style: const TextStyle(
-              fontSize: 26,
+            style: TextStyle(
+              fontSize: tv ? 21 : 26,
               fontWeight: FontWeight.w800,
               letterSpacing: -.4,
               color: textMain,
@@ -2192,11 +2399,11 @@ class _LibraryGridState extends State<LibraryGrid> {
         )
       else ...[
         SliverPadding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+          padding: EdgeInsets.symmetric(horizontal: tv ? 44 : 16),
           sliver: SliverGrid(
             gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: tv ? 220 : 180,
-              mainAxisExtent: TitleTile.extentHeight(tv ? 220 : 180),
+              maxCrossAxisExtent: tv ? 200 : 180,
+              mainAxisExtent: TitleTile.extentHeight(tv ? 200 : 180),
               mainAxisSpacing: 6,
               crossAxisSpacing: 10,
             ),
@@ -2219,8 +2426,7 @@ class _LibraryGridState extends State<LibraryGrid> {
         ),
         const SliverToBoxAdapter(child: SizedBox(height: 32)),
       ],
-    ],
-  );
+    ];
   }
 
 }
@@ -2484,16 +2690,16 @@ class TitleTile extends StatelessWidget {
                         padding: const EdgeInsets.symmetric(horizontal: 6),
                         alignment: Alignment.center,
                         decoration: BoxDecoration(
-                          color: const Color(0xff3fb950),
+                          color: accent,
                           borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: Colors.black45),
+                          border: Border.all(color: Colors.black38),
                         ),
                         child: Text(
                           '$unplayed',
                           style: const TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w800,
-                            color: Colors.white,
+                            color: ink,
                           ),
                         ),
                       ),
@@ -2508,7 +2714,7 @@ class TitleTile extends StatelessWidget {
                         child: LinearProgressIndicator(
                           value: fraction,
                           backgroundColor: Colors.black45,
-                          color: const Color(0xff3fb950),
+                          color: accent,
                         ),
                       ),
                     ),
