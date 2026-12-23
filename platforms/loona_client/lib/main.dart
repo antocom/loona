@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -4512,6 +4513,214 @@ const playerQualities = [
   ),
 ];
 
+class LoonaSeekBar extends StatefulWidget {
+  final ValueListenable<Duration> position, duration;
+  final Duration fallbackDuration;
+  final ValueChanged<Duration> onSeek;
+  const LoonaSeekBar({
+    super.key,
+    required this.position,
+    required this.duration,
+    required this.fallbackDuration,
+    required this.onSeek,
+  });
+  @override
+  State<LoonaSeekBar> createState() => _LoonaSeekBarState();
+}
+
+class _LoonaSeekBarState extends State<LoonaSeekBar> {
+  double? drag;
+
+  Duration get total => widget.duration.value > Duration.zero
+      ? widget.duration.value
+      : widget.fallbackDuration;
+
+  double fractionAt(Offset local, double width) {
+    const inset = _LoonaSeekPainter.inset;
+    final usable = width - inset * 2;
+    if (usable <= 0) return 0;
+    return ((local.dx - inset) / usable).clamp(0.0, 1.0);
+  }
+
+  Duration at(double fraction) => Duration(
+    milliseconds: (total.inMilliseconds * fraction).round(),
+  );
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([widget.position, widget.duration]),
+    builder: (context, _) {
+      final length = total;
+      final canSeek = length > Duration.zero;
+      final played = widget.position.value.inMilliseconds;
+      final live = canSeek
+          ? (played / length.inMilliseconds).clamp(0.0, 1.0)
+          : 0.0;
+      final fraction = drag ?? live;
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth;
+          Widget bar = CustomPaint(
+            size: Size(width, 46),
+            painter: _LoonaSeekPainter(
+              fraction: fraction,
+              enabled: canSeek,
+              dragging: drag != null,
+            ),
+          );
+          if (canSeek) {
+            bar = MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapDown: (d) => setState(
+                  () => drag = fractionAt(d.localPosition, width),
+                ),
+                onTapUp: (d) {
+                  final value = fractionAt(d.localPosition, width);
+                  setState(() => drag = null);
+                  widget.onSeek(at(value));
+                },
+                onHorizontalDragStart: (d) => setState(
+                  () => drag = fractionAt(d.localPosition, width),
+                ),
+                onHorizontalDragUpdate: (d) => setState(
+                  () => drag = fractionAt(d.localPosition, width),
+                ),
+                onHorizontalDragEnd: (_) {
+                  final value = drag;
+                  setState(() => drag = null);
+                  if (value != null) widget.onSeek(at(value));
+                },
+                onHorizontalDragCancel: () => setState(() => drag = null),
+                child: bar,
+              ),
+            );
+          }
+          return SizedBox(height: 46, width: width, child: bar);
+        },
+      );
+    },
+  );
+}
+
+class _LoonaSeekPainter extends CustomPainter {
+  static const double inset = 14;
+  final double fraction;
+  final bool enabled, dragging;
+  const _LoonaSeekPainter({
+    required this.fraction,
+    required this.enabled,
+    required this.dragging,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final midY = size.height / 2;
+    final usable = size.width - inset * 2;
+    if (usable <= 0) return;
+    final start = Offset(inset, midY);
+    final end = Offset(inset + usable, midY);
+    final p = fraction.clamp(0.0, 1.0);
+    final x = inset + usable * p;
+    final thumb = Offset(x, midY);
+
+    final base = Paint()
+      ..strokeWidth = 4
+      ..strokeCap = StrokeCap.round
+      ..color = Colors.white.withValues(alpha: enabled ? .16 : .08);
+    canvas.drawLine(start, end, base);
+
+    if (enabled && p > 0) {
+      final glow = Paint()
+        ..strokeWidth = 12
+        ..strokeCap = StrokeCap.round
+        ..color = accent.withValues(alpha: .22)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 7);
+      canvas.drawLine(start, Offset(x, midY), glow);
+      final active = Paint()
+        ..strokeWidth = 4
+        ..strokeCap = StrokeCap.round
+        ..shader = const LinearGradient(
+          colors: [Color(0xff8d7bf0), accent, Color(0xffece5ff)],
+        ).createShader(Rect.fromLTRB(start.dx, midY - 2, end.dx, midY + 2));
+      canvas.drawLine(start, Offset(x, midY), active);
+    }
+
+    final radius = dragging ? 11.5 : 10.0;
+    canvas.drawCircle(
+      thumb,
+      radius + (dragging ? 7 : 5),
+      Paint()
+        ..color = accent.withValues(alpha: enabled ? (dragging ? .28 : .16) : .06)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
+    );
+    canvas.drawCircle(
+      thumb,
+      radius,
+      Paint()..color = enabled ? ink : const Color(0xff151724),
+    );
+    canvas.drawCircle(
+      thumb,
+      radius,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4
+        ..color = accent.withValues(alpha: enabled ? .8 : .25),
+    );
+
+    final inner = radius - 1.8;
+    if (!enabled || p <= 0.001) return;
+    final lit = Path();
+    final circleRect = Rect.fromCircle(center: thumb, radius: inner);
+    if (p <= 0.5) {
+      lit.moveTo(thumb.dx, thumb.dy - inner);
+      lit.arcTo(circleRect, -math.pi / 2, math.pi, false);
+      final rx = inner * math.cos(2 * math.pi * p);
+      if (rx.abs() < 0.02) {
+        lit.lineTo(thumb.dx, thumb.dy - inner);
+      } else {
+        lit.arcTo(
+          Rect.fromCenter(center: thumb, width: 2 * rx.abs(), height: 2 * inner),
+          math.pi / 2,
+          rx > 0 ? -math.pi : math.pi,
+          false,
+        );
+      }
+    } else {
+      lit.moveTo(thumb.dx, thumb.dy + inner);
+      lit.arcTo(circleRect, math.pi / 2, math.pi, false);
+      final rx = -inner * math.cos(2 * math.pi * p);
+      if (rx.abs() < 0.02) {
+        lit.lineTo(thumb.dx, thumb.dy + inner);
+      } else {
+        lit.arcTo(
+          Rect.fromCenter(center: thumb, width: 2 * rx.abs(), height: 2 * inner),
+          -math.pi / 2,
+          rx > 0 ? math.pi : -math.pi,
+          false,
+        );
+      }
+    }
+    lit.close();
+    canvas.drawPath(
+      lit,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xfff3edff), Color(0xffc3b2ff), accent],
+        ).createShader(circleRect),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_LoonaSeekPainter old) =>
+      old.fraction != fraction ||
+      old.enabled != enabled ||
+      old.dragging != dragging;
+}
+
 class PlaybackPage extends StatefulWidget {
   final LoonaItem item;
   final EmbyClient emby;
@@ -4559,6 +4768,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
   PlaybackPlan? plan;
   int? selectedServerAudio, selectedServerSubtitle;
   Duration position = Duration.zero;
+  final ValueNotifier<Duration> playhead = ValueNotifier(Duration.zero);
+  final ValueNotifier<Duration> length = ValueNotifier(Duration.zero);
+  StreamSubscription<Duration>? durations;
   int lastReport = -10;
   PlayerQuality quality = playerQualities.first;
   bool retried = false, recovering = false, controls = true;
@@ -4687,8 +4899,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
         });
       }
     });
+    durations = player.stream.duration.listen((d) {
+      if (d > Duration.zero) length.value = d;
+    });
     positions = player.stream.position.listen((p) {
       position = p;
+      playhead.value = p;
       if (p.inSeconds - lastReport >= 10) {
         lastReport = p.inSeconds;
         report('Sessions/Playing/Progress');
@@ -4798,6 +5014,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
       }
       if (!mounted) return;
       position = Duration(seconds: widget.item.resume.floor());
+      playhead.value = position;
       await player.open(
         Media(
           plan!.url.toString(),
@@ -4956,6 +5173,18 @@ class _PlaybackPageState extends State<PlaybackPage> {
     }
   }
 
+  void seekTo(Duration target) {
+    final total = length.value > Duration.zero
+        ? length.value
+        : Duration(seconds: widget.item.duration.round());
+    var next = target < Duration.zero ? Duration.zero : target;
+    if (total > Duration.zero && next > total) next = total;
+    position = next;
+    playhead.value = next;
+    player.seek(next);
+    reveal();
+  }
+
   void report(String endpoint) {
     final current = plan;
     if (current == null) return;
@@ -4980,6 +5209,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
     report('Sessions/Playing/Stopped');
     errors?.cancel();
     positions?.cancel();
+    durations?.cancel();
+    playhead.dispose();
+    length.dispose();
     hideTimer?.cancel();
     bufferingTimer?.cancel();
     buffering?.cancel();
@@ -5630,82 +5862,46 @@ class _PlaybackPageState extends State<PlaybackPage> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        StreamBuilder<Duration>(
-                          stream: player.stream.duration,
-                          initialData: Duration.zero,
-                          builder: (context, duration) =>
-                              StreamBuilder<Duration>(
-                                stream: player.stream.position,
-                                initialData: position,
-                                builder: (context, pos) {
-                                  final total = duration.data ?? Duration.zero,
-                                      current = pos.data ?? Duration.zero;
-                                  final max = total.inMilliseconds
-                                      .toDouble()
-                                      .clamp(1.0, double.infinity);
-                                  return Column(
+                        ListenableBuilder(
+                          listenable: Listenable.merge([playhead, length]),
+                          builder: (context, _) {
+                            final fallback = Duration(
+                              seconds: widget.item.duration.round(),
+                            );
+                            final total = length.value > Duration.zero
+                                ? length.value
+                                : fallback;
+                            final current =
+                                total > Duration.zero && playhead.value > total
+                                ? total
+                                : playhead.value;
+                            return Column(
+                              children: [
+                                ExcludeFocus(
+                                  excluding: widget.tv,
+                                  child: LoonaSeekBar(
+                                    position: playhead,
+                                    duration: length,
+                                    fallbackDuration: fallback,
+                                    onSeek: seekTo,
+                                  ),
+                                ),
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                  ),
+                                  child: Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
                                     children: [
-                                      ExcludeFocus(
-                                        excluding: widget.tv,
-                                        child: SliderTheme(
-                                          data: SliderTheme.of(context)
-                                              .copyWith(
-                                                trackHeight: 4,
-                                                activeTrackColor: accent,
-                                                inactiveTrackColor:
-                                                    Colors.white24,
-                                                thumbColor: Colors.white,
-                                                overlayColor:
-                                                    accent.withValues(
-                                                      alpha: .18,
-                                                    ),
-                                                thumbShape:
-                                                    const RoundSliderThumbShape(
-                                                      enabledThumbRadius: 7,
-                                                    ),
-                                                overlayShape:
-                                                    const RoundSliderOverlayShape(
-                                                      overlayRadius: 14,
-                                                    ),
-                                              ),
-                                          child: Slider(
-                                            value: current.inMilliseconds
-                                                .toDouble()
-                                                .clamp(0.0, max),
-                                            max: max,
-                                            onChanged: total == Duration.zero
-                                                ? null
-                                                : (v) => player.seek(
-                                                    Duration(
-                                                      milliseconds: v.round(),
-                                                    ),
-                                                  ),
-                                          ),
-                                        ),
-                                      ),
-                                      Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 8,
-                                        ),
-                                        child: Row(
-                                          mainAxisAlignment:
-                                              MainAxisAlignment.spaceBetween,
-                                          children: [
-                                            Text(
-                                              clock(current),
-                                              style: timeStyle,
-                                            ),
-                                            Text(
-                                              clock(total),
-                                              style: timeStyle,
-                                            ),
-                                          ],
-                                        ),
-                                      ),
+                                      Text(clock(current), style: timeStyle),
+                                      Text(clock(total), style: timeStyle),
                                     ],
-                                  );
-                                },
-                              ),
+                                  ),
+                                ),
+                              ],
+                            );
+                          },
                         ),
                         const SizedBox(height: 10),
                         Wrap(
@@ -5716,10 +5912,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
                             controlButton(
                               Icons.replay_10_rounded,
                               'Indietro 10 s',
-                              () => player.seek(
-                                position > const Duration(seconds: 10)
-                                    ? position - const Duration(seconds: 10)
-                                    : Duration.zero,
+                              () => seekTo(
+                                position - const Duration(seconds: 10),
                               ),
                               focusNode: rewindFocus,
                             ),
@@ -5739,7 +5933,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
                             controlButton(
                               Icons.forward_10_rounded,
                               'Avanti 10 s',
-                              () => player.seek(
+                              () => seekTo(
                                 position + const Duration(seconds: 10),
                               ),
                               focusNode: forwardFocus,
