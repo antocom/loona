@@ -391,8 +391,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         defaultTargetPlatform == TargetPlatform.android && androidUrl != null;
     final isWindows =
         defaultTargetPlatform == TargetPlatform.windows && windowsUrl != null;
-    if (!isAndroid && !isWindows) return;
-    final url = isAndroid ? androidUrl! : windowsUrl!;
+    final url = isAndroid ? androidUrl : windowsUrl;
+    if (url == null) return;
     const channel = MethodChannel('com.antocom.loona/device');
     final progress = ValueNotifier<double?>(null);
     final status = ValueNotifier<String>('Scarico Loona ${release.version}…');
