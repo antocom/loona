@@ -721,6 +721,62 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     ..sort((a, b) =>
         (b.dateCreated ?? DateTime(0)).compareTo(a.dateCreated ?? DateTime(0)));
 
+  Future<void> showTvMenu() async {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Altro'),
+        content: SizedBox(
+          width: 360,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final (label, icon, value) in [
+                ('Aggiornamenti', Icons.system_update_alt_rounded, 'updates'),
+                ('Cataloghi', Icons.movie_edit, 'catalogs'),
+                ('Aggiorna libreria', Icons.refresh_rounded, 'refresh'),
+                ('Disconnetti', Icons.logout_rounded, 'disconnect'),
+              ])
+                FocusTile(
+                  radius: 10,
+                  onTap: () => Navigator.pop(dialogContext, value),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 11,
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(icon, size: 20, color: textMuted),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            label,
+                            style: const TextStyle(fontSize: 15),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || choice == null) return;
+    switch (choice) {
+      case 'updates':
+        await checkUpdates(manual: true);
+      case 'catalogs':
+        await showCatalogs();
+      case 'refresh':
+        if (!busy) await refreshLibrary();
+      case 'disconnect':
+        await disconnect();
+    }
+  }
+
   Future<void> showPreferences() async {
     var selectedLayout = navigationLayout;
     var selectedTheme = themeEnabled;
@@ -1212,8 +1268,9 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     return Scaffold(
       body: LayoutBuilder(
         builder: (context, constraints) {
-          final side = navigationLayout == 'sidebar' ||
-              (navigationLayout == 'automatic' && constraints.maxWidth >= 850);
+          final side = !tv &&
+              (navigationLayout == 'sidebar' ||
+                  (navigationLayout == 'automatic' && constraints.maxWidth >= 850));
           final nav = ['Home', 'Film', 'Serie TV'];
           Widget navButton(String name, IconData icon) {
             final active = section == name;
@@ -1421,37 +1478,58 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                           ),
                         ),
                       const Spacer(),
-                      actionButton(
-                        'Aggiornamenti',
-                        Icons.system_update_alt_rounded,
-                        () => checkUpdates(manual: true),
-                      ),
-                      actionButton('Cataloghi', Icons.movie_edit, showCatalogs),
-                      actionButton(
-                        'Preferenze',
-                        Icons.settings_rounded,
-                        showPreferences,
-                      ),
-                      actionButton(
-                        'Aggiorna libreria',
-                        Icons.refresh_rounded,
-                        () {
-                          if (!busy) refreshLibrary();
-                        },
-                      ),
-                      actionButton(
-                        'Disconnetti',
-                        Icons.logout_rounded,
-                        disconnect,
-                      ),
-                      const SizedBox(width: 4),
-                      const Text(
-                        'v$loonaVersion',
-                        style: TextStyle(
-                          fontSize: 10,
-                          color: Color(0x80a1a7b8),
+                      if (tv) ...[
+                        actionButton(
+                          'Preferenze',
+                          Icons.settings_rounded,
+                          showPreferences,
                         ),
-                      ),
+                        actionButton(
+                          'Altro',
+                          Icons.more_horiz_rounded,
+                          showTvMenu,
+                        ),
+                        const SizedBox(width: 4),
+                        const Text(
+                          'v$loonaVersion',
+                          style: TextStyle(
+                            fontSize: 10,
+                            color: Color(0x80a1a7b8),
+                          ),
+                        ),
+                      ] else ...[
+                        actionButton(
+                          'Aggiornamenti',
+                          Icons.system_update_alt_rounded,
+                          () => checkUpdates(manual: true),
+                        ),
+                        actionButton('Cataloghi', Icons.movie_edit, showCatalogs),
+                        actionButton(
+                          'Preferenze',
+                          Icons.settings_rounded,
+                          showPreferences,
+                        ),
+                        actionButton(
+                          'Aggiorna libreria',
+                          Icons.refresh_rounded,
+                          () {
+                            if (!busy) refreshLibrary();
+                          },
+                        ),
+                        actionButton(
+                          'Disconnetti',
+                          Icons.logout_rounded,
+                          disconnect,
+                        ),
+                        const SizedBox(width: 4),
+                        const Text(
+                          'v$loonaVersion',
+                          style: TextStyle(
+                            fontSize: 10,
+                            color: Color(0x80a1a7b8),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 );
@@ -1673,6 +1751,7 @@ class _RemoteTextEditorState extends State<RemoteTextEditor> {
 class FocusTile extends StatefulWidget {
   final Widget child;
   final VoidCallback onTap;
+  final VoidCallback? onFocus;
   final bool selected, autofocus;
   final FocusNode? focusNode;
   final double radius, focusScale;
@@ -1681,6 +1760,7 @@ class FocusTile extends StatefulWidget {
     super.key,
     required this.child,
     required this.onTap,
+    this.onFocus,
     this.selected = false,
     this.autofocus = false,
     this.focusNode,
@@ -1698,6 +1778,7 @@ class _FocusTileState extends State<FocusTile> {
   void focusChanged(bool value) {
     setState(() => focused = value);
     if (!value) return;
+    widget.onFocus?.call();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _reveal();
     });
@@ -1853,7 +1934,7 @@ class SectionTitle extends StatelessWidget {
   );
 }
 
-class LibraryGrid extends StatelessWidget {
+class LibraryGrid extends StatefulWidget {
   final List<LoonaItem> items;
   final String title;
   final EmbyClient emby;
@@ -1872,6 +1953,125 @@ class LibraryGrid extends StatelessWidget {
     this.latestMovies = const [],
     this.latestSeries = const [],
   });
+  @override
+  State<LibraryGrid> createState() => _LibraryGridState();
+}
+
+class _LibraryGridState extends State<LibraryGrid> {
+  LoonaItem? focused;
+
+  EmbyClient get emby => widget.emby;
+  bool get tv => widget.tv;
+  void open(LoonaItem item) => widget.open(item);
+
+  LoonaItem? get heroItem =>
+      focused ??
+      widget.continueWatching.firstOrNull ??
+      widget.latestMovies.firstOrNull ??
+      widget.latestSeries.firstOrNull ??
+      widget.items.firstOrNull;
+
+  void focusItem(LoonaItem item) {
+    if (focused?.id == item.id) return;
+    setState(() => focused = item);
+  }
+
+  String heroMeta(LoonaItem item) {
+    final rating = item.communityRating ?? item.imdbRating;
+    final minutes = (item.duration / 60).round();
+    final duration = minutes <= 0
+        ? ''
+        : minutes >= 60
+        ? '${minutes ~/ 60}h ${minutes % 60}m'
+        : '$minutes min';
+    return [
+      if (rating != null && rating > 0) '★ ${rating.toStringAsFixed(1)}',
+      if (item.year > 0) '${item.year}',
+      if (duration.isNotEmpty) duration,
+      item.type == 'Series' ? 'Serie TV' : 'Film',
+      ...item.genres.take(2),
+    ].join('  ·  ');
+  }
+
+  Widget hero(LoonaItem item) => SizedBox(
+    height: 310,
+    child: Stack(
+      fit: StackFit.expand,
+      children: [
+        Artwork(
+          url: emby.image(item, 'Backdrop') ?? emby.image(item, 'Primary'),
+          alternate: catalogArtwork(item.imdb, 'background'),
+          headers: item.external ? null : emby.headers,
+          fallback: const ColoredBox(color: panel),
+        ),
+        const DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.centerLeft,
+              end: Alignment.centerRight,
+              colors: [Color(0xf00b0d16), Color(0x660b0d16), Color(0x000b0d16)],
+              stops: [0, .55, 1],
+            ),
+          ),
+        ),
+        const DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0x000b0d16), Color(0x000b0d16), ink],
+              stops: [0, .55, 1],
+            ),
+          ),
+        ),
+        Positioned(
+          left: 28,
+          right: 720,
+          bottom: 18,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                item.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 34,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -.5,
+                  height: 1.1,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                heroMeta(item),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 15,
+                  color: Color(0xccf3f1fb),
+                ),
+              ),
+              if (item.overview.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  item.overview,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 14.5,
+                    height: 1.4,
+                    color: textMuted,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
 
   List<Widget> recentShelf(
     String title,
@@ -1896,6 +2096,7 @@ class LibraryGrid extends StatelessWidget {
                 item: values[index],
                 emby: emby,
                 onTap: () => open(values[index]),
+                onFocus: tv ? () => focusItem(values[index]) : null,
                 autofocus: autofocus && index == 0,
               ),
             ),
@@ -1906,9 +2107,12 @@ class LibraryGrid extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => CustomScrollView(
+  Widget build(BuildContext context) {
+    final heroData = tv ? heroItem : null;
+    return CustomScrollView(
     slivers: [
-      if (continueWatching.isNotEmpty) ...[
+      if (heroData != null) SliverToBoxAdapter(child: hero(heroData)),
+      if (widget.continueWatching.isNotEmpty) ...[
         const SliverToBoxAdapter(child: SectionTitle('Continua a guardare')),
         SliverToBoxAdapter(
           child: SizedBox(
@@ -1916,14 +2120,17 @@ class LibraryGrid extends StatelessWidget {
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 16),
-              itemCount: continueWatching.length,
+              itemCount: widget.continueWatching.length,
               separatorBuilder: (_, _) => const SizedBox(width: 10),
               itemBuilder: (_, index) => ResumeTile(
-                item: continueWatching[index],
+                item: widget.continueWatching[index],
                 emby: emby,
-                onTap: () => open(continueWatching[index]),
+                onTap: () => open(widget.continueWatching[index]),
                 tv: tv,
                 autofocus: tv && index == 0,
+                onFocus: tv
+                    ? () => focusItem(widget.continueWatching[index])
+                    : null,
               ),
             ),
           ),
@@ -1931,15 +2138,15 @@ class LibraryGrid extends StatelessWidget {
       ],
       ...recentShelf(
         'Ultimi film aggiunti',
-        latestMovies,
-        autofocus: tv && continueWatching.isEmpty,
+        widget.latestMovies,
+        autofocus: tv && widget.continueWatching.isEmpty,
       ),
-      ...recentShelf('Ultime serie aggiunte', latestSeries),
+      ...recentShelf('Ultime serie aggiunte', widget.latestSeries),
       SliverToBoxAdapter(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(22, 28, 22, 14),
           child: Text(
-            title,
+            widget.title,
             style: const TextStyle(
               fontSize: 26,
               fontWeight: FontWeight.w800,
@@ -1949,7 +2156,7 @@ class LibraryGrid extends StatelessWidget {
           ),
         ),
       ),
-      if (items.isEmpty)
+      if (widget.items.isEmpty)
         const SliverFillRemaining(
           hasScrollBody: false,
           child: Center(
@@ -1995,17 +2202,18 @@ class LibraryGrid extends StatelessWidget {
             ),
             delegate: SliverChildBuilderDelegate(
               (context, i) => TitleTile(
-                item: items[i],
+                item: widget.items[i],
                 emby: emby,
-                onTap: () => open(items[i]),
+                onTap: () => open(widget.items[i]),
+                onFocus: tv ? () => focusItem(widget.items[i]) : null,
                 autofocus:
                     tv &&
-                    continueWatching.isEmpty &&
-                    latestMovies.isEmpty &&
-                    latestSeries.isEmpty &&
+                    widget.continueWatching.isEmpty &&
+                    widget.latestMovies.isEmpty &&
+                    widget.latestSeries.isEmpty &&
                     i == 0,
               ),
-              childCount: items.length,
+              childCount: widget.items.length,
             ),
           ),
         ),
@@ -2013,12 +2221,15 @@ class LibraryGrid extends StatelessWidget {
       ],
     ],
   );
+  }
+
 }
 
 class ResumeTile extends StatelessWidget {
   final LoonaItem item;
   final EmbyClient emby;
   final VoidCallback onTap;
+  final VoidCallback? onFocus;
   final bool tv, autofocus;
   const ResumeTile({
     super.key,
@@ -2026,6 +2237,7 @@ class ResumeTile extends StatelessWidget {
     required this.emby,
     required this.onTap,
     required this.tv,
+    this.onFocus,
     this.autofocus = false,
   });
 
@@ -2050,6 +2262,7 @@ class ResumeTile extends StatelessWidget {
       child: FocusTile(
         radius: 12,
         onTap: onTap,
+        onFocus: onFocus,
         autofocus: autofocus,
         child: Container(
           padding: const EdgeInsets.all(8),
@@ -2215,56 +2428,131 @@ class TitleTile extends StatelessWidget {
   final LoonaItem item;
   final EmbyClient emby;
   final VoidCallback onTap;
+  final VoidCallback? onFocus;
   final bool autofocus;
   const TitleTile({
     super.key,
     required this.item,
     required this.emby,
     required this.onTap,
+    this.onFocus,
     this.autofocus = false,
   });
+
+  int get unplayed {
+    final user = object(item.raw['UserData']);
+    return ((user['UnplayedItemCount'] as num?) ??
+            (item.raw['RecursiveUnplayedItemCount'] as num?) ??
+            0)
+        .toInt();
+  }
+
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      FocusTile(
-        radius: 12,
-        onTap: onTap,
-        autofocus: autofocus,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(9),
-          child: AspectRatio(
-            aspectRatio: posterAspect,
-            child: RepaintBoundary(
-              child: Artwork(
-                url: emby.image(item, 'Primary'),
-                alternate: catalogArtwork(item.imdb, 'poster'),
-                headers: item.external ? null : emby.headers,
+  Widget build(BuildContext context) {
+    final fraction = item.duration > 0 && item.resume > 0
+        ? (item.resume / item.duration).clamp(0.0, 1.0).toDouble()
+        : 0.0;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        FocusTile(
+          radius: 12,
+          onTap: onTap,
+          onFocus: onFocus,
+          autofocus: autofocus,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(9),
+            child: AspectRatio(
+              aspectRatio: posterAspect,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  RepaintBoundary(
+                    child: Artwork(
+                      url: emby.image(item, 'Primary'),
+                      alternate: catalogArtwork(item.imdb, 'poster'),
+                      headers: item.external ? null : emby.headers,
+                    ),
+                  ),
+                  if (unplayed > 0)
+                    Positioned(
+                      top: 6,
+                      right: 6,
+                      child: Container(
+                        constraints: const BoxConstraints(minWidth: 28),
+                        height: 28,
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: const Color(0xff3fb950),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: Colors.black45),
+                        ),
+                        child: Text(
+                          '$unplayed',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (fraction > 0)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: SizedBox(
+                        height: 4,
+                        child: LinearProgressIndicator(
+                          value: fraction,
+                          backgroundColor: Colors.black45,
+                          color: const Color(0xff3fb950),
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
           ),
         ),
-      ),
-      const SizedBox(height: 7),
-      SizedBox(
-        height: titleHeight,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          child: Text(
-            item.title,
-            maxLines: 3,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontWeight: FontWeight.w600,
-              fontSize: 14,
-              height: 1.25,
-              color: Color(0xebf3f1fb),
+        const SizedBox(height: 7),
+        SizedBox(
+          height: titleHeight,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  item.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 14,
+                    height: 1.25,
+                    color: Color(0xebf3f1fb),
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  [
+                    if (item.year > 0) '${item.year}',
+                    item.type == 'Series' ? 'Serie TV' : 'Film',
+                  ].join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12, color: textMuted),
+                ),
+              ],
             ),
           ),
         ),
-      ),
-    ],
-  );
+      ],
+    );
+  }
 }
 
 Future<void> showRadarrSettings(BuildContext context) => showDialog<void>(
@@ -3313,7 +3601,10 @@ class _DetailPageState extends State<DetailPage>
     ringColor: primary ? Colors.white : accent,
     onTap: onTap,
     child: Container(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+      padding: widget.tv
+          ? const EdgeInsets.symmetric(horizontal: 18, vertical: 12)
+          : const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+      constraints: widget.tv ? const BoxConstraints(minWidth: 104) : null,
       decoration: BoxDecoration(
         color: primary ? accent : surface,
         borderRadius: BorderRadius.circular(12),
@@ -3321,21 +3612,37 @@ class _DetailPageState extends State<DetailPage>
           color: primary ? Colors.transparent : line,
         ),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 21, color: primary ? ink : textMain),
-          const SizedBox(width: 8),
-          Text(
-            label,
-            style: TextStyle(
-              color: primary ? ink : textMain,
-              fontWeight: FontWeight.w700,
-              fontSize: 15,
+      child: widget.tv
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 28, color: primary ? ink : textMain),
+                const SizedBox(height: 6),
+                Text(
+                  label,
+                  style: TextStyle(
+                    color: primary ? ink : textMain,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
+                ),
+              ],
+            )
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 21, color: primary ? ink : textMain),
+                const SizedBox(width: 8),
+                Text(
+                  label,
+                  style: TextStyle(
+                    color: primary ? ink : textMain,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 15,
+                  ),
+                ),
+              ],
             ),
-          ),
-        ],
-      ),
     ),
   );
 
@@ -3365,7 +3672,7 @@ class _DetailPageState extends State<DetailPage>
         slivers: [
           SliverToBoxAdapter(
             child: SizedBox(
-              height: widget.tv ? 210 : 340,
+              height: widget.tv ? 470 : 340,
               child: Stack(
                 fit: StackFit.expand,
                 children: [
@@ -3431,10 +3738,10 @@ class _DetailPageState extends State<DetailPage>
                     Align(
                       alignment: Alignment.bottomLeft,
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(26, 12, 26, 14),
+                        padding: EdgeInsets.fromLTRB(26, 12, 26, widget.tv ? 34 : 14),
                         child: SizedBox(
-                          width: widget.tv ? 240 : 320,
-                          height: widget.tv ? 64 : 92,
+                          width: widget.tv ? 300 : 320,
+                          height: widget.tv ? 84 : 92,
                           child: Artwork(
                             url: logo,
                             alternate: externalLogo,

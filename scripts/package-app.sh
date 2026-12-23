@@ -18,7 +18,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundleName</key><string>Loona</string>
   <key>CFBundleDisplayName</key><string>Loona</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.7.2</string>
+  <key>CFBundleShortVersionString</key><string>0.7.3</string>
   <key>CFBundleVersion</key><string>15</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
