@@ -276,7 +276,7 @@ class EmbyClient {
 
   Map<String, String> get headers => {
     'X-Emby-Authorization':
-        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.7.7"',
+        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.8.0"',
     if (token.isNotEmpty) 'X-Emby-Token': token,
   };
 
@@ -522,6 +522,7 @@ class EmbyClient {
     LoonaItem item, {
     bool transcode = false,
     bool television = false,
+    bool cast = false,
     int? audioIndex,
     int? subtitleIndex,
     String? sourceId,
@@ -557,13 +558,15 @@ class EmbyClient {
           'Protocol': 'hls',
           'Context': 'Streaming',
           'VideoCodec': 'h264',
-          'AudioCodec': television
+          'AudioCodec': cast
+              ? 'aac'
+              : television
               ? tvAudioCodecs
                     .split(',')
                     .where((c) => ['eac3', 'ac3', 'aac'].contains(c))
                     .join(',')
               : 'eac3,ac3,aac',
-          'MaxAudioChannels': '8',
+          'MaxAudioChannels': cast ? '2' : '8',
           if (maxWidth != null) 'MaxWidth': maxWidth,
           if (maxHeight != null) 'MaxHeight': maxHeight,
         },

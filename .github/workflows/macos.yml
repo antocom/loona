@@ -65,7 +65,7 @@ jobs:
           java-version: '17'
       - uses: android-actions/setup-android@v4
         with:
-          packages: 'platform-tools platforms;android-36 build-tools;35.0.0 build-tools;36.0.0 ndk;27.0.12077973 cmake;3.22.1'
+          packages: 'platform-tools platforms;android-35 platforms;android-36 build-tools;35.0.0 build-tools;36.0.0 ndk;27.0.12077973 cmake;3.22.1'
       - name: Decode Android signing keystore
         env:
           LOONA_KEYSTORE_BASE64: ${{ secrets.LOONA_KEYSTORE_BASE64 }}
@@ -93,12 +93,14 @@ jobs:
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           APKSIGNER=$(ls -d "$SDK"/build-tools/*/apksigner | sort -V | tail -1)
           "$APKSIGNER" verify --print-certs build/app/outputs/flutter-apk/app-release.apk
-      - name: Name Android and TV package
-        run: cp build/app/outputs/flutter-apk/app-release.apk Loona-Android-FireTV.apk
+      - name: Name Android phone and TV packages
+        run: |
+          cp build/app/outputs/flutter-apk/app-release.apk Loona-Android-FireTV.apk
+          cp build/app/outputs/flutter-apk/app-release.apk Loona-Android-Phone.apk
       - uses: actions/upload-artifact@v4
         with:
           name: Loona-Android-FireTV
-          path: platforms/loona_client/Loona-Android-FireTV.apk
+          path: platforms/loona_client/Loona-Android-*.apk
           if-no-files-found: error
 
   ios:
@@ -164,5 +166,5 @@ jobs:
             TAG="v$VERSION"
           fi
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" dist/Loona-macOS.zip dist/Loona-Windows-x64.zip dist/Loona-Android-FireTV.apk dist/Loona-iOS.ipa --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+            gh release create "$TAG" dist/Loona-macOS.zip dist/Loona-Windows-x64.zip dist/Loona-Android-FireTV.apk dist/Loona-Android-Phone.apk dist/Loona-iOS.ipa --target "$GITHUB_SHA" --title "$TAG" --generate-notes
           fi

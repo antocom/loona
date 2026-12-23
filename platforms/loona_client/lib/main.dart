@@ -11,6 +11,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'cast_support.dart';
 import 'catalog.dart';
 import 'release_updates.dart';
 import 'subtitle_timing.dart';
@@ -385,7 +386,10 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   }
 
   Future<void> installUpdate(LoonaRelease release) async {
-    final androidUrl = release.androidApk;
+    final androidAsset = tv ? release.androidApk : release.androidPhoneApk;
+    final androidUrl = defaultTargetPlatform == TargetPlatform.android
+        ? androidAsset
+        : null;
     final windowsUrl = release.windowsZip;
     final isAndroid =
         defaultTargetPlatform == TargetPlatform.android && androidUrl != null;
@@ -601,6 +605,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         /* A non-TV Flutter host. */
       }
     }
+    await CastController.instance.initialize(tv: tv);
     if (tv) {
       try {
         final codecs = await const MethodChannel(
@@ -795,6 +800,54 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       .toList()
     ..sort((a, b) =>
         (b.dateCreated ?? DateTime(0)).compareTo(a.dateCreated ?? DateTime(0)));
+
+  Future<void> showPhoneMenu() async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: surface,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final (label, icon, value) in [
+              ('Aggiornamenti', Icons.system_update_alt_rounded, 'updates'),
+              ('Cataloghi', Icons.movie_edit, 'catalogs'),
+              ('Preferenze', Icons.settings_rounded, 'preferences'),
+              ('Aggiorna libreria', Icons.refresh_rounded, 'refresh'),
+              ('Disconnetti', Icons.logout_rounded, 'disconnect'),
+            ])
+              ListTile(
+                leading: Icon(icon, size: 22, color: accent),
+                title: Text(label, style: const TextStyle(fontSize: 15)),
+                onTap: () => Navigator.pop(sheetContext, value),
+              ),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 4, 20, 14),
+              child: Text(
+                'Loona v$loonaVersion',
+                style: TextStyle(fontSize: 11, color: Color(0x80a1a7b8)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || choice == null) return;
+    switch (choice) {
+      case 'updates':
+        await checkUpdates(manual: true);
+      case 'catalogs':
+        await showCatalogs();
+      case 'preferences':
+        await showPreferences();
+      case 'refresh':
+        if (!busy) await refreshLibrary();
+      case 'disconnect':
+        await disconnect();
+    }
+  }
 
   Future<void> showTvMenu() async {
     final choice = await showDialog<String>(
@@ -1343,9 +1396,13 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     return Scaffold(
       body: LayoutBuilder(
         builder: (context, constraints) {
-          final side = !tv &&
+          final phone = !tv && constraints.maxWidth < 700;
+          final side =
+              !tv &&
+              !phone &&
               (navigationLayout == 'sidebar' ||
-                  (navigationLayout == 'automatic' && constraints.maxWidth >= 850));
+                  (navigationLayout == 'automatic' &&
+                      constraints.maxWidth >= 850));
           final nav = ['Home', 'Film', 'Serie TV'];
           Widget navButton(String name, IconData icon) {
             final active = section == name;
@@ -1597,6 +1654,69 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                     ),
                   ),
                 )
+              : phone
+              ? SafeArea(
+                  bottom: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+                    child: Row(
+                      children: [
+                        const Image(
+                          image: AssetImage('assets/branding/loona-icon.png'),
+                          width: 30,
+                          height: 30,
+                        ),
+                        const SizedBox(width: 8),
+                        const Text(
+                          'Loona',
+                          style: TextStyle(
+                            fontSize: 22,
+                            color: accent,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -.4,
+                          ),
+                        ),
+                        const Spacer(),
+                        AnimatedBuilder(
+                          animation: CastController.instance,
+                          builder: (context, _) {
+                            final cast = CastController.instance;
+                            if (!cast.available) {
+                              return const SizedBox.shrink();
+                            }
+                            return IconButton(
+                              tooltip: 'Trasmetti su TV',
+                              onPressed: () => showCastPicker(
+                                context,
+                                onPick: (device) async {
+                                  if (!mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        'Collegato a ${device.friendlyName}',
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                              icon: Icon(
+                                cast.connected
+                                    ? Icons.cast_connected_rounded
+                                    : Icons.cast_rounded,
+                                color: cast.connected ? accent : textMain,
+                              ),
+                            );
+                          },
+                        ),
+                        IconButton(
+                          tooltip: 'Altro',
+                          onPressed: showPhoneMenu,
+                          icon: const Icon(Icons.more_vert_rounded),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
               : Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,
@@ -1810,6 +1930,74 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
               ],
             );
           }
+          if (phone) {
+            final phoneNav = Container(
+              decoration: const BoxDecoration(
+                color: panel,
+                border: Border(top: BorderSide(color: line)),
+              ),
+              child: SafeArea(
+                top: false,
+                child: Row(
+                  children: [
+                    for (int i = 0; i < nav.length; i++)
+                      Expanded(
+                        child: FocusTile(
+                          radius: 12,
+                          focusScale: 1.0,
+                          onTap: () => setState(() => section = nav[i]),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  [
+                                    Icons.home_rounded,
+                                    Icons.movie_rounded,
+                                    Icons.tv_rounded,
+                                  ][i],
+                                  size: 24,
+                                  color: section == nav[i]
+                                      ? accent
+                                      : textMuted,
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  nav[i],
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: section == nav[i]
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                    color: section == nav[i]
+                                        ? textMain
+                                        : textMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            );
+            return Column(
+              children: [
+                DecoratedBox(
+                  decoration: const BoxDecoration(
+                    color: panel,
+                    border: Border(bottom: BorderSide(color: line)),
+                  ),
+                  child: navigation,
+                ),
+                Expanded(child: content),
+                phoneNav,
+              ],
+            );
+          }
           return side
               ? Row(
                   children: [
@@ -1999,7 +2187,9 @@ class _FocusTileState extends State<FocusTile> {
   bool focused = false, hovered = false;
 
   void focusChanged(bool value) {
-    setState(() => focused = value);
+    final keyboard =
+        FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+    setState(() => focused = value && keyboard);
     if (!value) return;
     widget.onFocus?.call();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -3576,12 +3766,89 @@ class _DetailPageState extends State<DetailPage>
     );
   }
 
-  void play() => Navigator.of(context).push(
-    MaterialPageRoute(
-      builder: (_) =>
-          PlaybackPage(item: item, emby: widget.emby, tv: widget.tv),
-    ),
+  void play() {
+    if (CastController.instance.connected && !item.external) {
+      unawaited(_castToTv());
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) =>
+            PlaybackPage(item: item, emby: widget.emby, tv: widget.tv),
+      ),
+    );
+  }
+
+  String _castSubtitle() => [
+    if (item.type == 'Episode') text(item.raw['SeriesName']),
+    if (item.type == 'Episode' && item.raw['ParentIndexNumber'] is num)
+      'S${(item.raw['ParentIndexNumber'] as num).toInt()}',
+    if (item.type == 'Episode' && item.raw['IndexNumber'] is num)
+      'E${(item.raw['IndexNumber'] as num).toInt()}',
+  ].where((part) => part.isNotEmpty).join(' · ');
+
+  Future<PlaybackPlan> _castPlan() => widget.emby.playback(
+    item,
+    transcode: true,
+    cast: true,
+    television: false,
+    audioIndex: audioChoice,
+    subtitleIndex: subtitleChoice,
+    maxStreamingBitrate: 12000000,
+    maxWidth: 1920,
+    maxHeight: 1080,
   );
+
+  Future<void> _castToTv() async {
+    final cast = CastController.instance;
+    if (!cast.connected) {
+      await _openCast();
+      return;
+    }
+    try {
+      final next = await _castPlan();
+      await cast.playMedia(
+        emby: widget.emby,
+        item: item,
+        plan: next,
+        subtitle: _castSubtitle(),
+        start: Duration(seconds: item.resume.floor()),
+      );
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => const CastPlayerPage()),
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Trasmissione non riuscita. Controlla la rete e riprova.',
+            ),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _openCast() async {
+    final playable =
+        !item.external && ['Movie', 'Episode'].contains(item.type);
+    await showCastPicker(
+      context,
+      currentTitle: playable ? item.title : null,
+      onCastCurrent: playable
+          ? () {
+              unawaited(_castToTv());
+            }
+          : null,
+      onPick: playable
+          ? (device) async {
+              if (mounted) await _castToTv();
+            }
+          : null,
+    );
+  }
 
   Future<void> loadTracks() async {
     if (item.external || !['Movie', 'Episode'].contains(item.type)) return;
@@ -4103,6 +4370,26 @@ class _DetailPageState extends State<DetailPage>
                           play,
                           primary: true,
                           autofocus: widget.tv,
+                        ),
+                      if (!item.external &&
+                          ['Movie', 'Episode'].contains(item.type))
+                        AnimatedBuilder(
+                          animation: CastController.instance,
+                          builder: (context, _) {
+                            final cast = CastController.instance;
+                            if (!cast.available) {
+                              return const SizedBox.shrink();
+                            }
+                            return _actionButton(
+                              cast.connected
+                                  ? Icons.cast_connected_rounded
+                                  : Icons.cast_rounded,
+                              cast.connected
+                                  ? 'Trasmetti su ${cast.deviceName}'
+                                  : 'Google Cast',
+                              _openCast,
+                            );
+                          },
                         ),
                       if (item.external && item.trailer.isNotEmpty)
                         _actionButton(
@@ -4970,6 +5257,13 @@ class _PlaybackPageState extends State<PlaybackPage> {
   @override
   void initState() {
     super.initState();
+    if (!widget.tv && (Platform.isAndroid || Platform.isIOS)) {
+      SystemChrome.setPreferredOrientations([
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    }
     errors = player.stream.error.listen((_) => recover());
     buffering = player.stream.buffering.listen((waiting) {
       bufferingTimer?.cancel();
@@ -5259,6 +5553,60 @@ class _PlaybackPageState extends State<PlaybackPage> {
     }
   }
 
+  Future<PlaybackPlan> _castPlan() => widget.emby.playback(
+    widget.item,
+    transcode: true,
+    cast: true,
+    television: false,
+    audioIndex: selectedServerAudio,
+    subtitleIndex: selectedServerSubtitle,
+    maxStreamingBitrate: 12000000,
+    maxWidth: 1920,
+    maxHeight: 1080,
+  );
+
+  Future<void> _castAt(Duration at) async {
+    final cast = CastController.instance;
+    if (!cast.connected) return;
+    try {
+      final next = await _castPlan();
+      await cast.playMedia(
+        emby: widget.emby,
+        item: widget.item,
+        plan: next,
+        start: at,
+      );
+      if (!mounted) return;
+      await Navigator.of(context).pushReplacement(
+        MaterialPageRoute(builder: (_) => const CastPlayerPage()),
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Trasmissione non riuscita. Controlla la rete e riprova.',
+            ),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _castFromPlayer() async {
+    final at = player.state.position;
+    await showCastPicker(
+      context,
+      currentTitle: widget.item.title,
+      onCastCurrent: () {
+        unawaited(_castAt(at));
+      },
+      onPick: (device) async {
+        if (mounted) await _castAt(at);
+      },
+    );
+  }
+
   void seekTo(Duration target) {
     final total = length.value > Duration.zero
         ? length.value
@@ -5309,6 +5657,14 @@ class _PlaybackPageState extends State<PlaybackPage> {
     audioFocus.dispose();
     subtitleFocus.dispose();
     qualityFocus.dispose();
+    if (!widget.tv && (Platform.isAndroid || Platform.isIOS)) {
+      SystemChrome.setPreferredOrientations([
+        DeviceOrientation.portraitUp,
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
     player.dispose();
     super.dispose();
   }
@@ -6036,12 +6392,18 @@ class _PlaybackPageState extends State<PlaybackPage> {
                               () => tracks(false),
                               focusNode: subtitleFocus,
                             ),
-                            if (widget.tv)
+                            controlButton(
+                              Icons.high_quality_rounded,
+                              'Qualità',
+                              qualityDialog,
+                              focusNode: qualityFocus,
+                            ),
+                            if (!widget.tv &&
+                                CastController.instance.available)
                               controlButton(
-                                Icons.high_quality_rounded,
-                                'Qualità',
-                                qualityDialog,
-                                focusNode: qualityFocus,
+                                Icons.cast_rounded,
+                                'Trasmetti',
+                                _castFromPlayer,
                               ),
                           ],
                         ),
