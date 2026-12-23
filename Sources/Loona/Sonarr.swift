@@ -227,6 +227,7 @@ struct SonarrPreferences: View {
                             }
                             folders = options.folders
                             profiles = options.profiles
+                            SharedSettings.shared.publish()
                             if !folders.contains(where: { $0.path == rootFolder }), let first = folders.first { rootFolder = first.path }
                             if !profiles.contains(where: { String($0.id) == profileRaw }), let first = profiles.first { profileRaw = String(first.id) }
                             status = folders.isEmpty || profiles.isEmpty
@@ -249,7 +250,10 @@ struct SonarrPreferences: View {
             }
             if !status.isEmpty { Text(status).font(.caption).foregroundStyle(LoonaStyle.muted) }
         }
+        .onChange(of: rootFolder) { _ in SharedSettings.shared.publish() }
+        .onChange(of: profileRaw) { _ in SharedSettings.shared.publish() }
         .task {
+            await SharedSettings.shared.refreshFromServer()
             apiKey = SonarrSecretStore.load()
             if !apiKey.isEmpty, let client = try? SonarrClient(address: address, apiKey: apiKey),
                let options = try? await client.testConnection() {

@@ -21,7 +21,7 @@ final class EmbyService {
 
     private func request(_ url: URL, body: [String: Any]? = nil) throws -> URLRequest {
         var req = URLRequest(url: url)
-        req.setValue("Emby Client=\"Loona\", Device=\"Mac\", DeviceId=\"\(deviceID)\", Version=\"0.8.0\"", forHTTPHeaderField: "X-Emby-Authorization")
+        req.setValue("Emby Client=\"Loona\", Device=\"Mac\", DeviceId=\"\(deviceID)\", Version=\"0.8.1\"", forHTTPHeaderField: "X-Emby-Authorization")
         if !token.isEmpty { req.setValue(token, forHTTPHeaderField: "X-Emby-Token") }
         if let body {
             req.httpMethod = "POST"
@@ -437,6 +437,32 @@ final class EmbyService {
     func logout() async {
         if connected { _ = try? await send(endpoint("Sessions/Logout"), body: [:]) }
         disconnect()
+    }
+
+    func sharedSettings() async throws -> [String: String] {
+        let data = try await send(endpoint("DisplayPreferences/loona-settings", [
+            URLQueryItem(name: "userId", value: userID),
+            URLQueryItem(name: "client", value: "Loona")
+        ]))
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let prefs = object["CustomPrefs"] as? [String: String] else { return [:] }
+        return prefs.filter { !$0.value.isEmpty }
+    }
+
+    func saveSharedSettings(_ prefs: [String: String]) async throws {
+        let url = try endpoint("DisplayPreferences/loona-settings", [
+            URLQueryItem(name: "userId", value: userID)
+        ])
+        let req = try request(url, body: [
+            "Id": "loona-settings",
+            "UserId": userID,
+            "Client": "Loona",
+            "CustomPrefs": prefs
+        ])
+        let (_, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw ClientError.message("Salvataggio impostazioni condivise non riuscito.")
+        }
     }
 
     func setWatched(_ item: MediaItem, watched: Bool) async throws {

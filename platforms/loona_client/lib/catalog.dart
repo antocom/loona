@@ -276,7 +276,7 @@ class EmbyClient {
 
   Map<String, String> get headers => {
     'X-Emby-Authorization':
-        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.8.0"',
+        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.8.1"',
     if (token.isNotEmpty) 'X-Emby-Token': token,
   };
 
@@ -375,7 +375,8 @@ class EmbyClient {
       final page = await get('Users/$userId/Items', {
         'Recursive': 'true',
         'IncludeItemTypes': 'Movie,Series,Season,Episode',
-        'Fields': 'Overview,ProviderIds,People,Genres,RunTimeTicks,CommunityRating,CriticRating,DateCreated',
+        'Fields':
+            'Overview,ProviderIds,People,Genres,RunTimeTicks,CommunityRating,CriticRating,DateCreated',
         'EnableImages': 'true',
         'EnableImageTypes': 'Primary,Backdrop,Logo',
         'EnableUserData': 'true',
@@ -606,11 +607,16 @@ class EmbyClient {
     bool withinBitrate(Map<String, dynamic> source) =>
         ((source['Bitrate'] as num?)?.toInt() ?? 0) <= bitrate;
     int rank(Map<String, dynamic> source) {
-      if (withinBitrate(source) && source['SupportsDirectPlay'] == true) return 3;
-      if (withinBitrate(source) && source['SupportsDirectStream'] == true) return 2;
+      if (withinBitrate(source) && source['SupportsDirectPlay'] == true) {
+        return 3;
+      }
+      if (withinBitrate(source) && source['SupportsDirectStream'] == true) {
+        return 2;
+      }
       if (text(source['TranscodingUrl']).isNotEmpty) return 1;
       return 0;
     }
+
     sources.sort((a, b) {
       final order = rank(b).compareTo(rank(a));
       return order != 0
@@ -659,8 +665,8 @@ class EmbyClient {
           ? 'Transcode'
           : 'DirectStream';
     } else if (!transcode &&
-      withinBitrate(source) &&
-      source['SupportsDirectPlay'] == true) {
+        withinBitrate(source) &&
+        source['SupportsDirectPlay'] == true) {
       url = endpoint('Videos/${item.id}/stream', {
         'Static': 'true',
         'MediaSourceId': id,
@@ -668,7 +674,8 @@ class EmbyClient {
       });
       method = 'DirectPlay';
     } else {
-            final direct = !transcode &&
+      final direct =
+          !transcode &&
               withinBitrate(source) &&
               source['SupportsDirectStream'] == true
           ? text(source['DirectStreamUrl'])
@@ -840,10 +847,18 @@ class RadarrClient {
   }) async {
     final uri = endpoint(path, query);
     final response = switch (method) {
-      'POST' => await client
-          .post(uri, headers: {...headers, 'Content-Type': 'application/json'}, body: jsonEncode(body))
-          .timeout(const Duration(seconds: 30)),
-      _ => await client.get(uri, headers: headers).timeout(const Duration(seconds: 30)),
+      'POST' =>
+        await client
+            .post(
+              uri,
+              headers: {...headers, 'Content-Type': 'application/json'},
+              body: jsonEncode(body),
+            )
+            .timeout(const Duration(seconds: 30)),
+      _ =>
+        await client
+            .get(uri, headers: headers)
+            .timeout(const Duration(seconds: 30)),
     };
     if (response.statusCode < 200 || response.statusCode >= 300) {
       if (response.statusCode == 401 || response.statusCode == 403) {
@@ -863,9 +878,9 @@ class RadarrClient {
         .map((value) => RadarrRootFolder.fromJson(object(value)))
         .where((folder) => folder.path.isNotEmpty)
         .toList();
-    final profiles = array(jsonDecode(results[1].body))
-        .map((value) => RadarrQualityProfile.fromJson(object(value)))
-        .toList();
+    final profiles = array(
+      jsonDecode(results[1].body),
+    ).map((value) => RadarrQualityProfile.fromJson(object(value))).toList();
     return RadarrOptions(folders, profiles);
   }
 
@@ -877,20 +892,29 @@ class RadarrClient {
     required int qualityProfileId,
   }) async {
     if (rootFolder.isEmpty || qualityProfileId <= 0) {
-      throw Exception('Seleziona cartella e profilo qualità nelle impostazioni.');
+      throw Exception(
+        'Seleziona cartella e profilo qualità nelle impostazioni.',
+      );
     }
     if (!RegExp(r'^tt[0-9]+$').hasMatch(imdbId)) {
       throw Exception('Radarr richiede un identificatore IMDb valido.');
     }
-    final lookup = await _request('movie/lookup', query: {'term': 'imdb:$imdbId'});
+    final lookup = await _request(
+      'movie/lookup',
+      query: {'term': 'imdb:$imdbId'},
+    );
     final candidates = array(jsonDecode(lookup.body)).map(object);
     final match = candidates.where((candidate) {
       if (text(candidate['imdbId']) == imdbId) return true;
-      final sameTitle = text(candidate['title']).toLowerCase() == title.toLowerCase();
-      return sameTitle && (year == 0 || (candidate['year'] as num?)?.toInt() == year);
+      final sameTitle =
+          text(candidate['title']).toLowerCase() == title.toLowerCase();
+      return sameTitle &&
+          (year == 0 || (candidate['year'] as num?)?.toInt() == year);
     }).firstOrNull;
     if (match == null || match['tmdbId'] is! num) {
-      throw Exception('Radarr non ha trovato una corrispondenza certa per questo film.');
+      throw Exception(
+        'Radarr non ha trovato una corrispondenza certa per questo film.',
+      );
     }
     final tmdbId = (match['tmdbId'] as num).toInt();
     final existing = await _request('movie', query: {'tmdbId': '$tmdbId'});
@@ -956,10 +980,18 @@ class SonarrClient {
   }) async {
     final uri = endpoint(path, query);
     final response = switch (method) {
-      'POST' => await client
-          .post(uri, headers: {...headers, 'Content-Type': 'application/json'}, body: jsonEncode(body))
-          .timeout(const Duration(seconds: 30)),
-      _ => await client.get(uri, headers: headers).timeout(const Duration(seconds: 30)),
+      'POST' =>
+        await client
+            .post(
+              uri,
+              headers: {...headers, 'Content-Type': 'application/json'},
+              body: jsonEncode(body),
+            )
+            .timeout(const Duration(seconds: 30)),
+      _ =>
+        await client
+            .get(uri, headers: headers)
+            .timeout(const Duration(seconds: 30)),
     };
     if (response.statusCode < 200 || response.statusCode >= 300) {
       if (response.statusCode == 401 || response.statusCode == 403) {
@@ -979,9 +1011,9 @@ class SonarrClient {
         .map((value) => RadarrRootFolder.fromJson(object(value)))
         .where((folder) => folder.path.isNotEmpty)
         .toList();
-    final profiles = array(jsonDecode(results[1].body))
-        .map((value) => RadarrQualityProfile.fromJson(object(value)))
-        .toList();
+    final profiles = array(
+      jsonDecode(results[1].body),
+    ).map((value) => RadarrQualityProfile.fromJson(object(value))).toList();
     return RadarrOptions(folders, profiles);
   }
 
@@ -993,20 +1025,29 @@ class SonarrClient {
     required int qualityProfileId,
   }) async {
     if (rootFolder.isEmpty || qualityProfileId <= 0) {
-      throw Exception('Seleziona cartella e profilo qualità nelle impostazioni.');
+      throw Exception(
+        'Seleziona cartella e profilo qualità nelle impostazioni.',
+      );
     }
     if (!RegExp(r'^tt[0-9]+$').hasMatch(imdbId)) {
       throw Exception('Sonarr richiede un identificatore IMDb valido.');
     }
-    final lookup = await _request('series/lookup', query: {'term': 'imdb:$imdbId'});
+    final lookup = await _request(
+      'series/lookup',
+      query: {'term': 'imdb:$imdbId'},
+    );
     final candidates = array(jsonDecode(lookup.body)).map(object);
     final match = candidates.where((candidate) {
       if (text(candidate['imdbId']) == imdbId) return true;
-      final sameTitle = text(candidate['title']).toLowerCase() == title.toLowerCase();
-      return sameTitle && (year == 0 || (candidate['year'] as num?)?.toInt() == year);
+      final sameTitle =
+          text(candidate['title']).toLowerCase() == title.toLowerCase();
+      return sameTitle &&
+          (year == 0 || (candidate['year'] as num?)?.toInt() == year);
     }).firstOrNull;
     if (match == null || (match['tvdbId'] as num?) == null) {
-      throw Exception('Sonarr non ha trovato una corrispondenza certa per questa serie.');
+      throw Exception(
+        'Sonarr non ha trovato una corrispondenza certa per questa serie.',
+      );
     }
     final tvdbId = (match['tvdbId'] as num).toInt();
     final existing = await _request('series', query: {'tvdbId': '$tvdbId'});

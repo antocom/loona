@@ -1,16 +1,19 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'shared_settings.dart';
 
 class SubtitleAppearance {
   final double size, background, position;
-  final String color;
+  final String color, font;
   final bool outline;
   const SubtitleAppearance({
     this.size = 24,
     this.background = .75,
     this.position = .08,
     this.color = 'white',
+    this.font = 'system',
     this.outline = true,
   });
 
@@ -26,18 +29,27 @@ class SubtitleAppearance {
     'cyan': 'Ciano',
     'green': 'Verde',
   };
+  static const fonts = <String, String>{
+    'system': 'Predefinito',
+    'rounded': 'Arrotondato',
+    'serif': 'Serif',
+    'monospace': 'Monospazio',
+    'condensed': 'Condensato',
+  };
 
   SubtitleAppearance copy({
     double? size,
     double? background,
     double? position,
     String? color,
+    String? font,
     bool? outline,
   }) => SubtitleAppearance(
     size: size ?? this.size,
     background: background ?? this.background,
     position: position ?? this.position,
     color: color ?? this.color,
+    font: font ?? this.font,
     outline: outline ?? this.outline,
   );
 
@@ -50,6 +62,9 @@ class SubtitleAppearance {
     color: colors.containsKey(prefs.getString('subtitleColor'))
         ? prefs.getString('subtitleColor')!
         : 'white',
+    font: fonts.containsKey(prefs.getString('subtitleFont'))
+        ? prefs.getString('subtitleFont')!
+        : 'system',
     outline: prefs.getBool('subtitleOutline') ?? true,
   );
 
@@ -60,25 +75,48 @@ class SubtitleAppearance {
       prefs.setDouble('subtitleBackground', background),
       prefs.setDouble('subtitlePosition', position),
       prefs.setString('subtitleColor', color),
+      prefs.setString('subtitleFont', font),
       prefs.setBool('subtitleOutline', outline),
     ]);
+    unawaited(SharedSettings.publish());
   }
 
-  TextStyle get textStyle => TextStyle(
-    fontSize: size,
-    fontWeight: FontWeight.w600,
-    height: 1.25,
-    color: colors[color] ?? Colors.white,
-    backgroundColor: Colors.black.withValues(alpha: background.clamp(0, 1)),
-    shadows: outline
-        ? const [
-            Shadow(color: Colors.black, offset: Offset(-1, -1)),
-            Shadow(color: Colors.black, offset: Offset(1, -1)),
-            Shadow(color: Colors.black, offset: Offset(-1, 1)),
-            Shadow(color: Colors.black, offset: Offset(1, 1)),
-          ]
-        : null,
-  );
+  List<String> get _fontFamilies => switch (font) {
+    'rounded' => const [
+      'sans-serif-rounded',
+      'Arial Rounded MT Bold',
+      'Nunito',
+    ],
+    'serif' => const ['serif', 'Georgia', 'Times New Roman'],
+    'monospace' => const ['monospace', 'Consolas', 'Courier New'],
+    'condensed' => const [
+      'sans-serif-condensed',
+      'Roboto Condensed',
+      'Arial Narrow',
+    ],
+    _ => const [],
+  };
+
+  TextStyle get textStyle {
+    final families = _fontFamilies;
+    return TextStyle(
+      fontSize: size,
+      fontWeight: FontWeight.w600,
+      height: 1.25,
+      fontFamily: families.isEmpty ? null : families.first,
+      fontFamilyFallback: families.length > 1 ? families.sublist(1) : null,
+      color: colors[color] ?? Colors.white,
+      backgroundColor: Colors.black.withValues(alpha: background.clamp(0, 1)),
+      shadows: outline
+          ? const [
+              Shadow(color: Colors.black, offset: Offset(-1, -1)),
+              Shadow(color: Colors.black, offset: Offset(1, -1)),
+              Shadow(color: Colors.black, offset: Offset(-1, 1)),
+              Shadow(color: Colors.black, offset: Offset(1, 1)),
+            ]
+          : null,
+    );
+  }
 
   SubtitleViewConfiguration view(double height) => SubtitleViewConfiguration(
     style: textStyle,

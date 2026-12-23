@@ -153,13 +153,15 @@ struct MediaLogoTitle: View {
     let item: MediaItem
     var externalLogo: URL? = nil
     var fontSize: CGFloat = 44
+    var maxWidth: CGFloat = 380
+    var maxHeight: CGFloat = 125
     @State private var logo: NSImage?
 
     var body: some View {
         Group {
             if let logo {
                 Image(nsImage: logo).resizable().scaledToFit()
-                    .frame(maxWidth: 380, maxHeight: 125, alignment: .leading)
+                    .frame(maxWidth: maxWidth, maxHeight: maxHeight, alignment: .leading)
                     .accessibilityLabel(item.title)
             } else {
                 Text(item.title).font(.system(size: fontSize, weight: .bold))

@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import AVFoundation
+import Combine
 
 private final class VideoCanvas: NSView {
     override func makeBackingLayer() -> CALayer { AVPlayerLayer() }
@@ -53,6 +54,146 @@ private struct PlayerIcon: View {
     }
 }
 
+private struct PlayerPillButton: View {
+    let title: String
+    let symbol: String
+    let active: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .padding(.horizontal, 12).frame(height: 38)
+                .foregroundStyle(active ? LoonaStyle.background : .white)
+                .background(active ? LoonaStyle.accent : .white.opacity(0.10), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+    }
+}
+
+private struct MoonThumb: View {
+    let active: Bool
+
+    var body: some View {
+        let radius: CGFloat = active ? 14 : 12
+        ZStack {
+            Circle()
+                .fill(RadialGradient(
+                    colors: [Color(red: 1.0, green: 0.98, blue: 1.0),
+                             Color(red: 0.82, green: 0.74, blue: 1.0),
+                             Color(red: 0.58, green: 0.49, blue: 0.88)],
+                    center: UnitPoint(x: 0.32, y: 0.28), startRadius: 1, endRadius: radius * 1.6))
+            // Craters
+            Circle().fill(Color(red: 0.36, green: 0.27, blue: 0.62).opacity(0.55))
+                .frame(width: radius * 0.46, height: radius * 0.46)
+                .offset(x: -radius * 0.36, y: -radius * 0.24)
+            Circle().fill(Color(red: 0.36, green: 0.27, blue: 0.62).opacity(0.48))
+                .frame(width: radius * 0.34, height: radius * 0.34)
+                .offset(x: radius * 0.30, y: radius * 0.26)
+            Circle().fill(Color(red: 0.36, green: 0.27, blue: 0.62).opacity(0.42))
+                .frame(width: radius * 0.23, height: radius * 0.23)
+                .offset(x: radius * 0.12, y: -radius * 0.48)
+            Circle().fill(Color(red: 0.36, green: 0.27, blue: 0.62).opacity(0.38))
+                .frame(width: radius * 0.20, height: radius * 0.20)
+                .offset(x: -radius * 0.16, y: radius * 0.48)
+        }
+        .frame(width: radius * 2, height: radius * 2)
+        .overlay(Circle().strokeBorder(.white.opacity(active ? 0.85 : 0.45), lineWidth: active ? 1.4 : 1))
+        .shadow(color: LoonaStyle.accent.opacity(active ? 0.95 : 0.45), radius: active ? 16 : 7)
+        .shadow(color: LoonaStyle.mint.opacity(active ? 0.45 : 0.12), radius: active ? 9 : 3)
+        .scaleEffect(active ? 1.08 : 1)
+        .animation(.easeOut(duration: 0.16), value: active)
+        .frame(width: 38, height: 38)
+    }
+}
+
+private struct MoonSeekBar: View {
+    @ObservedObject var store: AppStore
+    @Binding var scrubbing: Bool
+    @Binding var scrubTime: Double
+    let onReveal: () -> Void
+    @State private var hovered = false
+
+    private let inset: CGFloat = 20
+    private let barHeight: CGFloat = 46
+
+    private func fraction(width: CGFloat, value: Double) -> Double {
+        let usable = max(1, width - inset * 2)
+        return min(1, max(0, (value - inset) / usable))
+    }
+
+    private func time(at x: CGFloat, width: CGFloat) -> Double {
+        let usable = max(1, width - inset * 2)
+        let ratio = min(1, max(0, (x - inset) / usable))
+        return ratio * max(1, store.playbackDuration)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = geo.size.width
+            let usable = max(1, width - inset * 2)
+            let total = max(1, store.playbackDuration)
+            let current = scrubbing ? scrubTime : min(store.playbackTime, total)
+            let value = min(1, max(0, current / total))
+            let enabled = store.playbackDuration > 0
+            let x = inset + usable * value
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(.white.opacity(enabled ? 0.16 : 0.08))
+                    .frame(height: 4)
+                    .padding(.horizontal, inset)
+                if enabled && value > 0 {
+                    Capsule()
+                        .fill(LinearGradient(colors: [Color(red: 0.55, green: 0.49, blue: 0.94),
+                                                      LoonaStyle.accent,
+                                                      Color(red: 0.93, green: 0.90, blue: 1.0)],
+                                             startPoint: .leading, endPoint: .trailing))
+                        .frame(width: usable * value, height: 4)
+                        .padding(.leading, inset)
+                        .shadow(color: LoonaStyle.accent.opacity(0.45), radius: 6)
+                }
+                MoonThumb(active: hovered || scrubbing)
+                    .position(x: min(width - inset, max(inset, x)), y: barHeight / 2)
+            }
+            .frame(width: width, height: barHeight)
+            .contentShape(Rectangle())
+            .onHover { inside in
+                hovered = inside
+                if inside { onReveal() }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { drag in
+                        guard store.playbackDuration > 0 else { return }
+                        if !scrubbing {
+                            scrubbing = true
+                            scrubTime = store.playbackTime
+                        }
+                        scrubTime = time(at: drag.location.x, width: width)
+                        onReveal()
+                    }
+                    .onEnded { drag in
+                        guard store.playbackDuration > 0 else { return }
+                        let target = time(at: drag.location.x, width: width)
+                        scrubTime = target
+                        scrubbing = false
+                        store.seek(to: target)
+                        onReveal()
+                    }
+            )
+            .opacity(enabled ? 1 : 0.6)
+        }
+        .frame(height: barHeight)
+        .accessibilityLabel("Posizione di riproduzione")
+        .accessibilityValue("\(Int((store.playbackTime / max(1, store.playbackDuration)) * 100))%")
+    }
+}
+
+private enum PlayerMenu: Equatable {
+    case audio, subtitles
+}
+
 struct PlayerScreen: View {
     @EnvironmentObject private var store: AppStore
     let close: () -> Void
@@ -65,10 +206,24 @@ struct PlayerScreen: View {
     @State private var subtitleSearchVisible = false
     @State private var subtitleSyncVisible = false
     @State private var subtitleStyleVisible = false
+    @State private var openMenu: PlayerMenu? = nil
+    @State private var hiddenCursor = false
 
     private func reveal() {
         controlsVisible = true
         activity = UUID()
+    }
+
+    private func updateCursor() {
+        let fullscreen = NSApp.keyWindow?.styleMask.contains(.fullScreen) ?? false
+        let shouldHide = fullscreen && !controlsVisible && store.playbackPhase == .playing && openMenu == nil
+        if shouldHide && !hiddenCursor {
+            NSCursor.hide()
+            hiddenCursor = true
+        } else if !shouldHide && hiddenCursor {
+            NSCursor.unhide()
+            hiddenCursor = false
+        }
     }
 
     private func timeString(_ seconds: Double) -> String {
@@ -135,6 +290,18 @@ struct PlayerScreen: View {
                     }.padding(12).background(LoonaStyle.panel, in: Capsule())
                 }.padding(.bottom, 160)
             }
+            if let openMenu {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        playerMenuPanel(openMenu)
+                    }
+                }
+                .padding(.trailing, 24)
+                .padding(.bottom, 132)
+                .zIndex(4)
+            }
             if subtitleStyleVisible {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack {
@@ -166,11 +333,28 @@ struct PlayerScreen: View {
         .onContinuousHover { phase in
             if case .active = phase { reveal() }
         }
-        .onChange(of: store.playbackPhase) { _ in reveal() }
-        .onExitCommand(perform: close)
+        .onChange(of: store.playbackPhase) { _ in
+            reveal()
+            updateCursor()
+        }
+        .onChange(of: controlsVisible) { _ in updateCursor() }
+        .onChange(of: openMenu) { _ in updateCursor() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in
+            if hiddenCursor { NSCursor.unhide(); hiddenCursor = false }
+        }
+        .onExitCommand {
+            if openMenu != nil { openMenu = nil; reveal() }
+            else { close() }
+        }
+        .onDisappear {
+            if hiddenCursor { NSCursor.unhide(); hiddenCursor = false }
+        }
         .task(id: activity) {
             do { try await Task.sleep(nanoseconds: 3_500_000_000) } catch { return }
-            if store.playbackPhase == .playing && !scrubbing && !volumeEditing && !subtitleSearchVisible && !subtitleSyncVisible && !subtitleStyleVisible { controlsVisible = false }
+            if store.playbackPhase == .playing && !scrubbing && !volumeEditing && openMenu == nil &&
+                !subtitleSearchVisible && !subtitleSyncVisible && !subtitleStyleVisible {
+                controlsVisible = false
+            }
         }
         .task(id: "\(store.playbackAttempt)|\(store.playbackPhase)") {
             guard store.playbackPhase == .loading else { return }
@@ -183,129 +367,204 @@ struct PlayerScreen: View {
         HStack(spacing: 12) {
             PlayerIcon(symbol: "chevron.left", label: "Torna alla libreria", action: close)
             VStack(alignment: .leading, spacing: 3) {
-                Text(store.playingItem?.title ?? "Riproduzione")
-                    .font(.system(size: 19, weight: .bold)).foregroundStyle(.white)
-                if let subtitle = store.playingItem?.subtitle, !subtitle.isEmpty {
-                    Text(subtitle).font(.system(size: 13)).foregroundStyle(.white.opacity(0.72))
+                if let item = store.playingItem {
+                    MediaLogoTitle(item: item, fontSize: 19, maxWidth: 240, maxHeight: 46)
+                    if !item.subtitle.isEmpty {
+                        Text(item.subtitle).font(.system(size: 13)).foregroundStyle(.white.opacity(0.72))
+                    }
+                } else {
+                    Text("Riproduzione").font(.system(size: 19, weight: .bold)).foregroundStyle(.white)
                 }
             }
             Spacer()
-            Image(systemName: "play.rectangle.fill").foregroundStyle(LoonaStyle.accent)
-            Text("Loona").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
+            HStack(spacing: 8) {
+                LoonaMark(size: 27)
+                Text("Loona").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
+            }
         }
         .padding(.leading, 80).padding(.trailing, 22).padding(.top, 12).padding(.bottom, 30)
         .background(LinearGradient(colors: [.black.opacity(0.85), .clear], startPoint: .top, endPoint: .bottom))
     }
 
-    private var bottomBar: some View {
-        VStack(spacing: 12) {
-            Slider(value: Binding(
-                get: { scrubbing ? scrubTime : min(store.playbackTime, max(1, store.playbackDuration)) },
-                set: { scrubTime = $0 }
-            ), in: 0...max(1, store.playbackDuration), onEditingChanged: { editing in
-                scrubbing = editing
-                if editing { scrubTime = store.playbackTime }
-                else { store.seek(to: scrubTime); reveal() }
-            })
-            .tint(LoonaStyle.accent)
-            .disabled(store.playbackDuration <= 0)
-            .accessibilityLabel("Posizione di riproduzione")
+    private func menuRow(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(selected ? LoonaStyle.accent : LoonaStyle.muted.opacity(0.45))
+                Text(title)
+                    .font(.system(size: 13.5, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(LoonaStyle.text)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(selected ? LoonaStyle.accent.opacity(0.15) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(selected ? LoonaStyle.accent.opacity(0.35) : .clear))
+            .contentShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+    }
 
-            HStack(spacing: 12) {
-                Text(timeString(scrubbing ? scrubTime : store.playbackTime))
-                    .monospacedDigit().foregroundStyle(.white)
-                Text("/ \(timeString(store.playbackDuration))")
-                    .monospacedDigit().foregroundStyle(.white.opacity(0.65))
-                Spacer(minLength: 8)
-                PlayerIcon(symbol: "gobackward.10", label: "Indietro di 10 secondi") {
-                    store.seek(to: store.playbackTime - 10); reveal()
-                }
-                .keyboardShortcut(.leftArrow, modifiers: [])
-                PlayerIcon(symbol: store.playbackPhase == .playing || store.playbackPhase == .loading ? "pause.fill" : "play.fill",
-                           label: store.playbackPhase == .playing || store.playbackPhase == .loading ? "Pausa" : "Riproduci",
-                           emphasized: true) {
-                    store.togglePlayback(); reveal()
-                }
-                .keyboardShortcut(.space, modifiers: [])
-                PlayerIcon(symbol: "goforward.10", label: "Avanti di 10 secondi") {
-                    store.seek(to: store.playbackTime + 10); reveal()
-                }
-                .keyboardShortcut(.rightArrow, modifiers: [])
-                Spacer(minLength: 8)
-                PlayerIcon(symbol: store.muted || store.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                           label: store.muted ? "Attiva audio" : "Disattiva audio") {
-                    if store.volume == 0 { store.setVolume(0.5) }
-                    else { store.setMuted(!store.muted) }
+    private func menuAction(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol).foregroundStyle(LoonaStyle.accent).frame(width: 18)
+                Text(title).font(.system(size: 13.5, weight: .medium)).foregroundStyle(LoonaStyle.text)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+            .contentShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func playerMenuPanel(_ menu: PlayerMenu) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Image(systemName: menu == .audio ? "waveform" : "captions.bubble")
+                    .foregroundStyle(LoonaStyle.accent)
+                Text(menu == .audio ? "Traccia audio" : "Sottotitoli")
+                    .font(.system(size: 16, weight: .bold)).foregroundStyle(LoonaStyle.text)
+                Spacer()
+                Button {
+                    openMenu = nil
                     reveal()
-                }
-                Slider(value: Binding(get: { store.muted ? 0 : store.volume }, set: { store.setVolume($0) }),
-                       in: 0...1, onEditingChanged: { volumeEditing = $0; reveal() })
-                    .frame(width: 80).tint(LoonaStyle.accent).accessibilityLabel("Volume")
-                Menu {
-                    if let current = store.audioTracks.first(where: { $0.id == store.audioSelection }) {
-                        Text("Attivo: " + current.name)
-                        Divider()
-                    } else {
-                        Text("Attivo: predefinito")
-                        Divider()
-                    }
-                    if store.audioTracks.isEmpty { Text("Nessuna traccia audio disponibile") }
-                    ForEach(store.audioTracks) { track in
-                        Button {
-                            store.selectAudio(track.id)
-                            reveal()
-                        } label: {
-                            Text((store.audioSelection == track.id ? "✓ " : "") + track.name)
-                        }
-                    }
                 } label: {
-                    Label("Audio", systemImage: "waveform")
-                        .padding(.horizontal, 12).frame(height: 38)
-                        .background(.white.opacity(0.10), in: Capsule())
-                }.menuStyle(.borderlessButton).fixedSize()
-                Menu {
-                    Text("Attivo: " + (store.externalSubtitleName
-                        ?? store.subtitleTracks.first(where: { $0.id == store.subtitleSelection })?.name
-                        ?? "Disattivati"))
-                    Divider()
-                    Button {
-                        store.selectSubtitle(nil)
-                        reveal()
-                    } label: {
-                        Text((store.subtitleSelection == nil && store.externalSubtitleName == nil ? "✓ " : "") + "Disattivati")
-                    }
-                    ForEach(store.subtitleTracks) { track in
-                        Button {
-                            store.selectSubtitle(track.id)
-                            reveal()
-                        } label: {
-                            Text((store.subtitleSelection == track.id && store.externalSubtitleName == nil ? "✓ " : "") + track.name)
+                    Image(systemName: "xmark").font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(LoonaStyle.muted)
+                        .frame(width: 26, height: 26)
+                        .background(.white.opacity(0.08), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Chiudi")
+            }
+            .padding(.bottom, 2)
+            if menu == .audio {
+                if store.audioTracks.isEmpty {
+                    Text("Nessuna traccia audio disponibile")
+                        .font(.system(size: 13)).foregroundStyle(LoonaStyle.muted)
+                        .padding(.vertical, 8)
+                } else {
+                    ScrollView {
+                        VStack(spacing: 4) {
+                            ForEach(store.audioTracks) { track in
+                                menuRow(track.name, selected: store.audioSelection == track.id) {
+                                    store.selectAudio(track.id)
+                                    openMenu = nil
+                                    reveal()
+                                }
+                            }
                         }
                     }
-                    if let name = store.externalSubtitleName { Text("✓ " + name) }
-                    Divider()
-                    Button("Aspetto sottotitoli…") { subtitleStyleVisible = true; reveal() }
-                    Button("Sincronizza sottotitoli…") {
+                    .frame(maxHeight: 260)
+                }
+            } else {
+                ScrollView {
+                    VStack(spacing: 4) {
+                        menuRow("Disattivati",
+                                selected: store.subtitleSelection == nil && store.externalSubtitleName == nil) {
+                            store.selectSubtitle(nil)
+                            openMenu = nil
+                            reveal()
+                        }
+                        ForEach(store.subtitleTracks) { track in
+                            menuRow(track.name,
+                                    selected: store.subtitleSelection == track.id && store.externalSubtitleName == nil) {
+                                store.selectSubtitle(track.id)
+                                openMenu = nil
+                                reveal()
+                            }
+                        }
+                        if let name = store.externalSubtitleName {
+                            menuRow(name, selected: true) {}
+                        }
+                    }
+                }
+                .frame(maxHeight: 230)
+                Divider().overlay(.white.opacity(0.10))
+                VStack(spacing: 4) {
+                    menuAction("Aspetto sottotitoli…", symbol: "textformat") {
+                        openMenu = nil
+                        subtitleStyleVisible = true
+                        reveal()
+                    }
+                    menuAction("Sincronizza sottotitoli…", symbol: "timer") {
+                        openMenu = nil
                         subtitleSyncVisible = true
                         reveal()
                     }
                     if store.playbackSourceID != nil {
-                        Divider()
-                        Button("Cerca sottotitoli online…") {
+                        menuAction("Cerca sottotitoli online…", symbol: "magnifyingglass") {
+                            openMenu = nil
                             subtitleSearchVisible = true
                             reveal()
                         }
                     }
-                } label: {
-                    Label("Sottotitoli", systemImage: "captions.bubble")
-                        .padding(.horizontal, 12).frame(height: 38)
-                        .background(.white.opacity(0.10), in: Capsule())
-                }.menuStyle(.borderlessButton).fixedSize()
-                PlayerIcon(symbol: "arrow.up.left.and.arrow.down.right", label: "Schermo intero") {
-                    NSApp.keyWindow?.toggleFullScreen(nil)
-                    reveal()
                 }
-                .keyboardShortcut("f", modifiers: [.control, .command])
+            }
+        }
+        .padding(14)
+        .frame(width: 330, alignment: .leading)
+        .background(LoonaStyle.panel.opacity(0.98), in: RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.white.opacity(0.12)))
+        .shadow(color: .black.opacity(0.55), radius: 20, y: 10)
+        .shadow(color: LoonaStyle.accent.opacity(0.10), radius: 14)
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 12) {
+            MoonSeekBar(store: store, scrubbing: $scrubbing, scrubTime: $scrubTime) { reveal() }
+                .disabled(store.playbackDuration <= 0)
+
+            ZStack {
+                HStack(spacing: 12) {
+                    Text(timeString(scrubbing ? scrubTime : store.playbackTime))
+                        .monospacedDigit().foregroundStyle(.white)
+                    Text("/ \(timeString(store.playbackDuration))")
+                        .monospacedDigit().foregroundStyle(.white.opacity(0.65))
+                    Spacer(minLength: 8)
+                    PlayerIcon(symbol: store.muted || store.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                               label: store.muted ? "Attiva audio" : "Disattiva audio") {
+                        if store.volume == 0 { store.setVolume(0.5) }
+                        else { store.setMuted(!store.muted) }
+                        reveal()
+                    }
+                    Slider(value: Binding(get: { store.muted ? 0 : store.volume }, set: { store.setVolume($0) }),
+                           in: 0...1, onEditingChanged: { volumeEditing = $0; reveal() })
+                        .frame(width: 80).tint(LoonaStyle.accent).accessibilityLabel("Volume")
+                    PlayerPillButton(title: "Audio", symbol: "waveform", active: openMenu == .audio) {
+                        openMenu = openMenu == .audio ? nil : .audio
+                        reveal()
+                    }
+                    PlayerPillButton(title: "Sottotitoli", symbol: "captions.bubble", active: openMenu == .subtitles) {
+                        openMenu = openMenu == .subtitles ? nil : .subtitles
+                        reveal()
+                    }
+                    PlayerIcon(symbol: "arrow.up.left.and.arrow.down.right", label: "Schermo intero") {
+                        NSApp.keyWindow?.toggleFullScreen(nil)
+                        reveal()
+                    }
+                    .keyboardShortcut("f", modifiers: [.control, .command])
+                }
+                HStack(spacing: 12) {
+                    PlayerIcon(symbol: "gobackward.10", label: "Indietro di 10 secondi") {
+                        store.seek(to: store.playbackTime - 10); reveal()
+                    }
+                    .keyboardShortcut(.leftArrow, modifiers: [])
+                    PlayerIcon(symbol: store.playbackPhase == .playing || store.playbackPhase == .loading ? "pause.fill" : "play.fill",
+                               label: store.playbackPhase == .playing || store.playbackPhase == .loading ? "Pausa" : "Riproduci",
+                               emphasized: true) {
+                        store.togglePlayback(); reveal()
+                    }
+                    .keyboardShortcut(.space, modifiers: [])
+                    PlayerIcon(symbol: "goforward.10", label: "Avanti di 10 secondi") {
+                        store.seek(to: store.playbackTime + 10); reveal()
+                    }
+                    .keyboardShortcut(.rightArrow, modifiers: [])
+                }
             }
             .font(.system(size: 13, weight: .medium))
         }

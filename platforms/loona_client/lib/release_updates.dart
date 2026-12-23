@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 
-const loonaVersion = '0.8.0';
+const loonaVersion = '0.8.1';
 const loonaApkAsset = 'Loona-Android-FireTV.apk';
 const loonaPhoneAsset = 'Loona-Android-Phone.apk';
 const loonaWindowsAsset = 'Loona-Windows-x64.zip';
@@ -70,7 +70,9 @@ class ReleaseUpdates {
       parseReleaseAssets(data['assets']),
     );
     lastCheck = DateTime.now();
-    cached = isNewerLoonaVersion(release.version, loonaVersion) ? release : null;
+    cached = isNewerLoonaVersion(release.version, loonaVersion)
+        ? release
+        : null;
     return cached;
   }
 }

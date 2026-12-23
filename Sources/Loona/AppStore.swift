@@ -143,6 +143,7 @@ final class AppStore: ObservableObject {
         didRestoreSession = true
         guard let session = SessionStore.load() else { return }
         emby.restore(session)
+        SharedSettings.shared.attach(emby)
         connected = true
         await refresh()
     }
@@ -152,6 +153,7 @@ final class AppStore: ObservableObject {
         defer { busy = false }
         do {
             try await emby.login(address: address, username: username, password: password)
+            SharedSettings.shared.attach(emby)
             if let session = emby.rememberedSession, !SessionStore.save(session) {
                 notice = "Impossibile ricordare la sessione su questo dispositivo."
             }
@@ -183,6 +185,7 @@ final class AppStore: ObservableObject {
         do { remote = try await emby.items() }
         catch ClientError.sessionExpired {
             SessionStore.clear()
+            SharedSettings.shared.detach()
             emby.disconnect()
             connected = false
             remote = []
@@ -192,6 +195,7 @@ final class AppStore: ObservableObject {
 
     func disconnect() async {
         if playingItem?.isRemote == true { stop() }
+        SharedSettings.shared.detach()
         await emby.logout()
         SessionStore.clear()
         connected = false

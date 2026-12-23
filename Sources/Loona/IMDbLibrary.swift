@@ -313,7 +313,7 @@ struct DataSourcesPreferences: View {
                 Text("Per esplorare film, registi e filmografie anche fuori dalla libreria, inserisci la chiave API v3 di TMDB.")
                     .font(.system(size: 13)).foregroundStyle(LoonaStyle.muted)
                 SecureField("Chiave API v3", text: $tmdbKey).textFieldStyle(.roundedBorder)
-                    .onChange(of: tmdbKey) { _ in tmdbStatus = "" }
+                    .onChange(of: tmdbKey) { _ in tmdbStatus = ""; SharedSettings.shared.publish() }
                 HStack {
                     InlineLink("Richiedi una chiave", destination: URL(string: "https://www.themoviedb.org/settings/api")!)
                     Button("Verifica collegamento") {
@@ -356,6 +356,7 @@ struct DataSourcesPreferences: View {
                                 }
                                 radarrFolders = options.folders
                                 radarrProfiles = options.profiles
+                                SharedSettings.shared.publish()
                                 if !options.folders.contains(where: { $0.path == radarrRootFolder }),
                                    let first = options.folders.first { radarrRootFolder = first.path }
                                 if !options.profiles.contains(where: { String($0.id) == radarrProfileRaw }),
@@ -382,7 +383,10 @@ struct DataSourcesPreferences: View {
                 }
                 if !radarrStatus.isEmpty { Text(radarrStatus).font(.caption).foregroundStyle(LoonaStyle.muted) }
             }
+            .onChange(of: radarrRootFolder) { _ in SharedSettings.shared.publish() }
+            .onChange(of: radarrProfileRaw) { _ in SharedSettings.shared.publish() }
             .task {
+                await SharedSettings.shared.refreshFromServer()
                 radarrAPIKey = RadarrSecretStore.load()
                 if !radarrAPIKey.isEmpty, let client = try? RadarrClient(address: radarrAddress, apiKey: radarrAPIKey),
                    let options = try? await client.testConnection() {

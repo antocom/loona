@@ -16,6 +16,7 @@ import 'catalog.dart';
 import 'release_updates.dart';
 import 'subtitle_timing.dart';
 import 'subtitle_appearance.dart';
+import 'shared_settings.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 const ink = Color(0xff0b0d16);
@@ -238,18 +239,19 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     final path = pendingApkPath;
     if (path == null || defaultTargetPlatform != TargetPlatform.android) return;
     try {
-      final outcome = await const MethodChannel(
-        'com.antocom.loona/device',
-      ).invokeMethod<String>('installApk', {
-        'path': path,
-        'requestPermission': false,
-      });
+      final outcome = await const MethodChannel('com.antocom.loona/device')
+          .invokeMethod<String>('installApk', {
+            'path': path,
+            'requestPermission': false,
+          });
       if (outcome == 'started') pendingApkPath = null;
       if (outcome == 'signature_mismatch') {
         pendingApkPath = null;
         await showSignatureMismatchDialog(
-          pendingApkUrl ?? Uri.parse('https://github.com/antocom/loona/releases/latest'),
-          pendingPageUrl ?? Uri.parse('https://github.com/antocom/loona/releases/latest'),
+          pendingApkUrl ??
+              Uri.parse('https://github.com/antocom/loona/releases/latest'),
+          pendingPageUrl ??
+              Uri.parse('https://github.com/antocom/loona/releases/latest'),
         );
       }
     } catch (_) {
@@ -487,10 +489,10 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       pendingApkPath = file.path;
       pendingApkUrl = url;
       pendingPageUrl = release.page;
-      final outcome = await channel.invokeMethod<String>(
-        'installApk',
-        {'path': file.path, 'requestPermission': true},
-      );
+      final outcome = await channel.invokeMethod<String>('installApk', {
+        'path': file.path,
+        'requestPermission': true,
+      });
       if (outcome == 'started') pendingApkPath = null;
       if (outcome == 'signature_mismatch') {
         pendingApkPath = null;
@@ -569,19 +571,15 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       "Remove-Item -LiteralPath '${q(dir)}' -Recurse -Force -ErrorAction SilentlyContinue\n",
       flush: true,
     );
-    await Process.start(
-      'powershell',
-      [
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-WindowStyle',
-        'Hidden',
-        '-File',
-        script.path,
-      ],
-      mode: ProcessStartMode.detached,
-    );
+    await Process.start('powershell', [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-WindowStyle',
+      'Hidden',
+      '-File',
+      script.path,
+    ], mode: ProcessStartMode.detached);
     exit(0);
   }
 
@@ -626,6 +624,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       final saved = await sessionStorage.read(key: sessionKey);
       if (saved != null && emby.restore(object(jsonDecode(saved)))) {
         if (!mounted) return;
+        SharedSettings.attach(emby);
+        unawaited(SharedSettings.sync(emby));
         setState(() {
           connected = true;
           restoring = false;
@@ -657,6 +657,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         } catch (_) {
           // Continue with the expired session cleared in memory.
         }
+        SharedSettings.detach();
         emby.disconnect();
         if (mounted) {
           setState(() {
@@ -690,6 +691,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       }
       return;
     }
+    SharedSettings.detach();
     emby.disconnect();
     if (mounted) {
       setState(() {
@@ -718,6 +720,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     });
     try {
       await emby.login(address.text, username.text, password.text);
+      SharedSettings.attach(emby);
       final session = emby.session;
       if (session != null) {
         try {
@@ -746,6 +749,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       ].take(10).toList();
       await prefs.setStringList('servers', savedServers);
       password.clear();
+      unawaited(SharedSettings.sync(emby));
       if (mounted) {
         setState(() {
           connected = true;
@@ -754,7 +758,10 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       }
       await refreshLibrary();
     } catch (e) {
-      if (!connected) emby.disconnect();
+      if (!connected) {
+        SharedSettings.detach();
+        emby.disconnect();
+      }
       if (mounted) setState(() => error = e.toString());
     } finally {
       if (mounted) setState(() => busy = false);
@@ -771,35 +778,39 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     return items.where((e) => e.type == 'Movie' || e.type == 'Series').toList();
   }
 
-  List<LoonaItem> get continueWatching => items
-      .where(
-        (item) =>
-            item.resume > 0 &&
-            !item.watched &&
-            (item.type == 'Movie' || item.type == 'Episode'),
-      )
-      .toList()
-    ..sort((a, b) {
-      final aDate = DateTime.tryParse(
-        text(object(a.raw['UserData'])['LastPlayedDate']),
-          ) ??
-          DateTime(0);
-      final bDate = DateTime.tryParse(
-        text(object(b.raw['UserData'])['LastPlayedDate']),
-          ) ??
-          DateTime(0);
-      return bDate.compareTo(aDate);
-    });
+  List<LoonaItem> get continueWatching =>
+      items
+          .where(
+            (item) =>
+                item.resume > 0 &&
+                !item.watched &&
+                (item.type == 'Movie' || item.type == 'Episode'),
+          )
+          .toList()
+        ..sort((a, b) {
+          final aDate =
+              DateTime.tryParse(
+                text(object(a.raw['UserData'])['LastPlayedDate']),
+              ) ??
+              DateTime(0);
+          final bDate =
+              DateTime.tryParse(
+                text(object(b.raw['UserData'])['LastPlayedDate']),
+              ) ??
+              DateTime(0);
+          return bDate.compareTo(aDate);
+        });
 
   List<LoonaItem> get latestMovies => _latestAdded('Movie');
 
   List<LoonaItem> get latestSeries => _latestAdded('Series');
 
-  List<LoonaItem> _latestAdded(String type) => items
-      .where((item) => item.type == type)
-      .toList()
-    ..sort((a, b) =>
-        (b.dateCreated ?? DateTime(0)).compareTo(a.dateCreated ?? DateTime(0)));
+  List<LoonaItem> _latestAdded(String type) =>
+      items.where((item) => item.type == type).toList()..sort(
+        (a, b) => (b.dateCreated ?? DateTime(0)).compareTo(
+          a.dateCreated ?? DateTime(0),
+        ),
+      );
 
   Future<void> showPhoneMenu() async {
     final choice = await showModalBottomSheet<String>(
@@ -909,28 +920,31 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     var selectedLayout = navigationLayout;
     var selectedTheme = themeEnabled;
     var selectedVolume = themeVolume;
-    Widget dialogButton(String label, VoidCallback onTap, {bool primary = false}) =>
-        FocusTile(
-          radius: 12,
-          ringColor: primary ? Colors.white : accent,
-          onTap: onTap,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-            decoration: BoxDecoration(
-              color: primary ? accent : surface,
-              borderRadius: BorderRadius.circular(11),
-              border: Border.all(color: primary ? Colors.transparent : line),
-            ),
-            child: Text(
-              label,
-              style: TextStyle(
-                color: primary ? ink : textMain,
-                fontWeight: FontWeight.w700,
-                fontSize: 14,
-              ),
-            ),
+    Widget dialogButton(
+      String label,
+      VoidCallback onTap, {
+      bool primary = false,
+    }) => FocusTile(
+      radius: 12,
+      ringColor: primary ? Colors.white : accent,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+        decoration: BoxDecoration(
+          color: primary ? accent : surface,
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(color: primary ? Colors.transparent : line),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: primary ? ink : textMain,
+            fontWeight: FontWeight.w700,
+            fontSize: 14,
           ),
-        );
+        ),
+      ),
+    );
     final result = await showDialog<Map<String, Object?>>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -1027,7 +1041,9 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                           color: selectedTheme ? accent : textMuted,
                         ),
                         const SizedBox(width: 12),
-                        const Expanded(child: Text('Riproduci temi delle serie')),
+                        const Expanded(
+                          child: Text('Riproduci temi delle serie'),
+                        ),
                       ],
                     ),
                   ),
@@ -1037,7 +1053,11 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                   child: Row(
                     children: [
-                      const Icon(Icons.volume_up_rounded, size: 20, color: textMuted),
+                      const Icon(
+                        Icons.volume_up_rounded,
+                        size: 20,
+                        color: textMuted,
+                      ),
                       Expanded(
                         child: Slider(
                           value: selectedVolume.clamp(0.0, 1.0),
@@ -1063,10 +1083,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.end,
                   children: [
-                    dialogButton(
-                      'Annulla',
-                      () => Navigator.pop(dialogContext),
-                    ),
+                    dialogButton('Annulla', () => Navigator.pop(dialogContext)),
                     const SizedBox(width: 8),
                     dialogButton(
                       'Salva',
@@ -1089,15 +1106,13 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('navigationLayout', selectedLayout);
     await prefs.setBool('seriesThemeEnabled', result['theme']! as bool);
-    await prefs.setDouble(
-      'seriesThemeVolume',
-      result['volume']! as double,
-    );
+    await prefs.setDouble('seriesThemeVolume', result['volume']! as double);
     setState(() {
       navigationLayout = selectedLayout;
       themeEnabled = result['theme']! as bool;
       themeVolume = result['volume']! as double;
     });
+    unawaited(SharedSettings.publish());
   }
 
   Future<void> showCatalogs() async {
@@ -1264,8 +1279,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                           FocusTile(
                             radius: 11,
                             selected: address.text == server,
-                            onTap: () =>
-                                setState(() => address.text = server),
+                            onTap: () => setState(() => address.text = server),
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 10,
@@ -1434,8 +1448,12 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
               ),
             );
           }
-          Widget actionButton(String name, IconData icon, VoidCallback action) =>
-              side
+
+          Widget actionButton(
+            String name,
+            IconData icon,
+            VoidCallback action,
+          ) => side
               ? FocusTile(
                   radius: 10,
                   focusScale: 1.02,
@@ -1483,9 +1501,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                       child: Row(
                         children: [
                           Image(
-                            image: AssetImage(
-                              'assets/branding/loona-icon.png',
-                            ),
+                            image: AssetImage('assets/branding/loona-icon.png'),
                             width: 36,
                             height: 36,
                           ),
@@ -1759,7 +1775,11 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                           Icons.system_update_alt_rounded,
                           () => checkUpdates(manual: true),
                         ),
-                        actionButton('Cataloghi', Icons.movie_edit, showCatalogs),
+                        actionButton(
+                          'Cataloghi',
+                          Icons.movie_edit,
+                          showCatalogs,
+                        ),
                         actionButton(
                           'Preferenze',
                           Icons.settings_rounded,
@@ -1958,9 +1978,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                                     Icons.tv_rounded,
                                   ][i],
                                   size: 24,
-                                  color: section == nav[i]
-                                      ? accent
-                                      : textMuted,
+                                  color: section == nav[i] ? accent : textMuted,
                                 ),
                                 const SizedBox(height: 3),
                                 Text(
@@ -2029,7 +2047,6 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     );
   }
 }
-
 
 class RemoteLoginField extends StatelessWidget {
   final String label;
@@ -2434,11 +2451,7 @@ class _LibraryGridState extends State<LibraryGrid> {
             gradient: LinearGradient(
               begin: Alignment.centerLeft,
               end: Alignment.centerRight,
-              colors: [
-                Color(0xe60b0d16),
-                Color(0x8c0b0d16),
-                Color(0x1a0b0d16),
-              ],
+              colors: [Color(0xe60b0d16), Color(0x8c0b0d16), Color(0x1a0b0d16)],
               stops: [0, .5, 1],
             ),
           ),
@@ -2705,7 +2718,6 @@ class _LibraryGridState extends State<LibraryGrid> {
       ],
     ];
   }
-
 }
 
 class ResumeTile extends StatelessWidget {
@@ -3071,6 +3083,7 @@ class _RadarrSettingsDialogState extends State<RadarrSettingsDialog> {
   }
 
   Future<void> load() async {
+    await SharedSettings.refresh();
     final prefs = await SharedPreferences.getInstance();
     address.text = prefs.getString('radarrAddress') ?? '';
     apiKey.text = await secretStorage.read(key: 'radarr.apiKey') ?? '';
@@ -3089,7 +3102,10 @@ class _RadarrSettingsDialogState extends State<RadarrSettingsDialog> {
       final result = await client.testConnection();
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('radarrAddress', address.text.trim());
-      await secretStorage.write(key: 'radarr.apiKey', value: apiKey.text.trim());
+      await secretStorage.write(
+        key: 'radarr.apiKey',
+        value: apiKey.text.trim(),
+      );
       if (!result.folders.any((folder) => folder.path == rootFolder) &&
           result.folders.isNotEmpty) {
         rootFolder = result.folders.first.path;
@@ -3100,6 +3116,7 @@ class _RadarrSettingsDialogState extends State<RadarrSettingsDialog> {
       }
       await prefs.setString('radarrRootFolder', rootFolder);
       await prefs.setString('radarrQualityProfileId', profileId);
+      unawaited(SharedSettings.publish());
       if (!mounted) return;
       setState(() {
         options = result;
@@ -3118,6 +3135,7 @@ class _RadarrSettingsDialogState extends State<RadarrSettingsDialog> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('radarrRootFolder', rootFolder);
     await prefs.setString('radarrQualityProfileId', profileId);
+    unawaited(SharedSettings.publish());
   }
 
   @override
@@ -3164,13 +3182,17 @@ class _RadarrSettingsDialogState extends State<RadarrSettingsDialog> {
             if (options case final available?) ...[
               const SizedBox(height: 16),
               DropdownButtonFormField<String>(
-                initialValue: available.folders.any((folder) => folder.path == rootFolder)
+                initialValue:
+                    available.folders.any((folder) => folder.path == rootFolder)
                     ? rootFolder
                     : null,
                 decoration: const InputDecoration(labelText: 'Cartella film'),
                 items: [
                   for (final folder in available.folders)
-                    DropdownMenuItem(value: folder.path, child: Text(folder.path)),
+                    DropdownMenuItem(
+                      value: folder.path,
+                      child: Text(folder.path),
+                    ),
                 ],
                 onChanged: (value) {
                   if (value != null) setState(() => rootFolder = value);
@@ -3179,13 +3201,19 @@ class _RadarrSettingsDialogState extends State<RadarrSettingsDialog> {
               ),
               const SizedBox(height: 8),
               DropdownButtonFormField<String>(
-                initialValue: available.profiles.any((profile) => '${profile.id}' == profileId)
+                initialValue:
+                    available.profiles.any(
+                      (profile) => '${profile.id}' == profileId,
+                    )
                     ? profileId
                     : null,
                 decoration: const InputDecoration(labelText: 'Profilo qualità'),
                 items: [
                   for (final profile in available.profiles)
-                    DropdownMenuItem(value: '${profile.id}', child: Text(profile.name)),
+                    DropdownMenuItem(
+                      value: '${profile.id}',
+                      child: Text(profile.name),
+                    ),
                 ],
                 onChanged: (value) {
                   if (value != null) setState(() => profileId = value);
@@ -3227,7 +3255,9 @@ class _RadarrAddButtonState extends State<RadarrAddButton> {
     final key = await secretStorage.read(key: 'radarr.apiKey') ?? '';
     final address = prefs.getString('radarrAddress') ?? '';
     final root = prefs.getString('radarrRootFolder') ?? '';
-    final profile = int.tryParse(prefs.getString('radarrQualityProfileId') ?? '');
+    final profile = int.tryParse(
+      prefs.getString('radarrQualityProfileId') ?? '',
+    );
     if (address.isEmpty || key.isEmpty || root.isEmpty || profile == null) {
       if (!mounted) return;
       await showRadarrSettings(context);
@@ -3247,14 +3277,18 @@ class _RadarrAddButtonState extends State<RadarrAddButton> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(added ? 'Film aggiunto a Radarr.' : 'Il film è già presente in Radarr.'),
+          content: Text(
+            added
+                ? 'Film aggiunto a Radarr.'
+                : 'Il film è già presente in Radarr.',
+          ),
         ),
       );
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(error.toString())),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.toString())));
       }
     } finally {
       client.close();
@@ -3298,6 +3332,7 @@ class _SonarrSettingsDialogState extends State<SonarrSettingsDialog> {
   }
 
   Future<void> load() async {
+    await SharedSettings.refresh();
     final prefs = await SharedPreferences.getInstance();
     address.text = prefs.getString('sonarrAddress') ?? '';
     apiKey.text = await secretStorage.read(key: 'sonarr.apiKey') ?? '';
@@ -3316,7 +3351,10 @@ class _SonarrSettingsDialogState extends State<SonarrSettingsDialog> {
       final result = await client.testConnection();
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('sonarrAddress', address.text.trim());
-      await secretStorage.write(key: 'sonarr.apiKey', value: apiKey.text.trim());
+      await secretStorage.write(
+        key: 'sonarr.apiKey',
+        value: apiKey.text.trim(),
+      );
       if (!result.folders.any((folder) => folder.path == rootFolder) &&
           result.folders.isNotEmpty) {
         rootFolder = result.folders.first.path;
@@ -3327,6 +3365,7 @@ class _SonarrSettingsDialogState extends State<SonarrSettingsDialog> {
       }
       await prefs.setString('sonarrRootFolder', rootFolder);
       await prefs.setString('sonarrQualityProfileId', profileId);
+      unawaited(SharedSettings.publish());
       if (!mounted) return;
       setState(() {
         options = result;
@@ -3345,6 +3384,7 @@ class _SonarrSettingsDialogState extends State<SonarrSettingsDialog> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('sonarrRootFolder', rootFolder);
     await prefs.setString('sonarrQualityProfileId', profileId);
+    unawaited(SharedSettings.publish());
   }
 
   @override
@@ -3391,13 +3431,17 @@ class _SonarrSettingsDialogState extends State<SonarrSettingsDialog> {
             if (options case final available?) ...[
               const SizedBox(height: 16),
               DropdownButtonFormField<String>(
-                initialValue: available.folders.any((folder) => folder.path == rootFolder)
+                initialValue:
+                    available.folders.any((folder) => folder.path == rootFolder)
                     ? rootFolder
                     : null,
                 decoration: const InputDecoration(labelText: 'Cartella serie'),
                 items: [
                   for (final folder in available.folders)
-                    DropdownMenuItem(value: folder.path, child: Text(folder.path)),
+                    DropdownMenuItem(
+                      value: folder.path,
+                      child: Text(folder.path),
+                    ),
                 ],
                 onChanged: (value) {
                   if (value != null) setState(() => rootFolder = value);
@@ -3406,13 +3450,19 @@ class _SonarrSettingsDialogState extends State<SonarrSettingsDialog> {
               ),
               const SizedBox(height: 8),
               DropdownButtonFormField<String>(
-                initialValue: available.profiles.any((profile) => '${profile.id}' == profileId)
+                initialValue:
+                    available.profiles.any(
+                      (profile) => '${profile.id}' == profileId,
+                    )
                     ? profileId
                     : null,
                 decoration: const InputDecoration(labelText: 'Profilo qualità'),
                 items: [
                   for (final profile in available.profiles)
-                    DropdownMenuItem(value: '${profile.id}', child: Text(profile.name)),
+                    DropdownMenuItem(
+                      value: '${profile.id}',
+                      child: Text(profile.name),
+                    ),
                 ],
                 onChanged: (value) {
                   if (value != null) setState(() => profileId = value);
@@ -3454,7 +3504,9 @@ class _SonarrAddButtonState extends State<SonarrAddButton> {
     final key = await secretStorage.read(key: 'sonarr.apiKey') ?? '';
     final address = prefs.getString('sonarrAddress') ?? '';
     final root = prefs.getString('sonarrRootFolder') ?? '';
-    final profile = int.tryParse(prefs.getString('sonarrQualityProfileId') ?? '');
+    final profile = int.tryParse(
+      prefs.getString('sonarrQualityProfileId') ?? '',
+    );
     if (address.isEmpty || key.isEmpty || root.isEmpty || profile == null) {
       if (!mounted) return;
       await showSonarrSettings(context);
@@ -3474,14 +3526,18 @@ class _SonarrAddButtonState extends State<SonarrAddButton> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(added ? 'Serie aggiunta a Sonarr.' : 'La serie è già presente in Sonarr.'),
+          content: Text(
+            added
+                ? 'Serie aggiunta a Sonarr.'
+                : 'La serie è già presente in Sonarr.',
+          ),
         ),
       );
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(error.toString())),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.toString())));
       }
     } finally {
       client.close();
@@ -3631,7 +3687,10 @@ class _DetailPageState extends State<DetailPage>
       final url = await widget.emby.seriesTheme(item.id);
       if (!mounted || generation != themeGeneration) return;
       if (url == null) {
-        setState(() => themeMessage = 'Emby non ha fornito un tema musicale per questa serie.');
+        setState(
+          () => themeMessage =
+              'Emby non ha fornito un tema musicale per questa serie.',
+        );
         return;
       }
       // Download the theme first: playing a local file avoids network and
@@ -3662,7 +3721,9 @@ class _DetailPageState extends State<DetailPage>
     } catch (error) {
       if (generation == themeGeneration) {
         stopTheme();
-        if (mounted) setState(() => themeMessage = 'Tema musicale non avviato: $error');
+        if (mounted) {
+          setState(() => themeMessage = 'Tema musicale non avviato: $error');
+        }
       }
     }
   }
@@ -3815,9 +3876,9 @@ class _DetailPageState extends State<DetailPage>
         start: Duration(seconds: item.resume.floor()),
       );
       if (!mounted) return;
-      await Navigator.of(context).push(
-        MaterialPageRoute(builder: (_) => const CastPlayerPage()),
-      );
+      await Navigator.of(
+        context,
+      ).push(MaterialPageRoute(builder: (_) => const CastPlayerPage()));
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -3832,8 +3893,7 @@ class _DetailPageState extends State<DetailPage>
   }
 
   Future<void> _openCast() async {
-    final playable =
-        !item.external && ['Movie', 'Episode'].contains(item.type);
+    final playable = !item.external && ['Movie', 'Episode'].contains(item.type);
     await showCastPicker(
       context,
       currentTitle: playable ? item.title : null,
@@ -4135,7 +4195,10 @@ class _DetailPageState extends State<DetailPage>
   Future<void> _openTrailer() async {
     final target = Uri.tryParse(item.trailer);
     if (target == null) return;
-    final opened = await launchUrl(target, mode: LaunchMode.externalApplication);
+    final opened = await launchUrl(
+      target,
+      mode: LaunchMode.externalApplication,
+    );
     if (!opened && mounted) {
       setState(() => notice = 'Impossibile aprire il trailer.');
     }
@@ -4168,9 +4231,7 @@ class _DetailPageState extends State<DetailPage>
       decoration: BoxDecoration(
         color: primary ? accent : surface,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: primary ? Colors.transparent : line,
-        ),
+        border: Border.all(color: primary ? Colors.transparent : line),
       ),
       child: widget.tv
           ? Column(
@@ -4270,9 +4331,7 @@ class _DetailPageState extends State<DetailPage>
                                   decoration: BoxDecoration(
                                     color: Colors.black.withValues(alpha: .45),
                                     shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: Colors.white24,
-                                    ),
+                                    border: Border.all(color: Colors.white24),
                                   ),
                                   child: const Icon(
                                     Icons.arrow_back_rounded,
@@ -4281,8 +4340,7 @@ class _DetailPageState extends State<DetailPage>
                                 ),
                               )
                             : IconButton.filled(
-                                onPressed: () =>
-                                    Navigator.of(context).pop(),
+                                onPressed: () => Navigator.of(context).pop(),
                                 style: IconButton.styleFrom(
                                   backgroundColor: Colors.black.withValues(
                                     alpha: .45,
@@ -4298,7 +4356,12 @@ class _DetailPageState extends State<DetailPage>
                     Align(
                       alignment: Alignment.bottomLeft,
                       child: Padding(
-                        padding: EdgeInsets.fromLTRB(26, 12, 26, widget.tv ? 34 : 14),
+                        padding: EdgeInsets.fromLTRB(
+                          26,
+                          12,
+                          26,
+                          widget.tv ? 34 : 14,
+                        ),
                         child: SizedBox(
                           width: widget.tv ? 300 : 320,
                           height: widget.tv ? 84 : 92,
@@ -4322,12 +4385,7 @@ class _DetailPageState extends State<DetailPage>
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 1120),
                 child: Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    26,
-                    widget.tv ? 6 : 16,
-                    26,
-                    40,
-                  ),
+                  padding: EdgeInsets.fromLTRB(26, widget.tv ? 6 : 16, 26, 40),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -4362,310 +4420,336 @@ class _DetailPageState extends State<DetailPage>
                         spacing: 10,
                         runSpacing: 10,
                         children: [
-                      if (!item.external &&
-                          ['Movie', 'Episode'].contains(item.type))
-                        _actionButton(
-                          Icons.play_arrow,
-                          item.resume > 0 ? 'Riprendi' : 'Riproduci',
-                          play,
-                          primary: true,
-                          autofocus: widget.tv,
-                        ),
-                      if (!item.external &&
-                          ['Movie', 'Episode'].contains(item.type))
-                        AnimatedBuilder(
-                          animation: CastController.instance,
-                          builder: (context, _) {
-                            final cast = CastController.instance;
-                            if (!cast.available) {
-                              return const SizedBox.shrink();
-                            }
-                            return _actionButton(
-                              cast.connected
-                                  ? Icons.cast_connected_rounded
-                                  : Icons.cast_rounded,
-                              cast.connected
-                                  ? 'Trasmetti su ${cast.deviceName}'
-                                  : 'Google Cast',
-                              _openCast,
-                            );
-                          },
-                        ),
-                      if (item.external && item.trailer.isNotEmpty)
-                        _actionButton(
-                          Icons.play_circle_outline,
-                          'Guarda trailer',
-                          _openTrailer,
-                          autofocus: widget.tv,
-                        ),
-                      if (item.external && item.type == 'Movie')
-                        RadarrAddButton(item: item),
-                      if (item.external && item.type == 'Series')
-                        SonarrAddButton(item: item),
-                    ],
-                  ),
-                  if (!item.external &&
-                      trackOptions != null &&
-                      ['Movie', 'Episode'].contains(item.type) &&
-                      (trackOptions!.audio.length > 1 ||
-                          trackOptions!.subtitles.isNotEmpty)) ...[
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 10,
-                      children: [
-                        if (trackOptions!.audio.length > 1)
-                          _trackButton(
-                            'Audio: $audioChoiceLabel',
-                            Icons.graphic_eq_rounded,
-                            _chooseAudio,
-                          ),
-                        if (trackOptions!.subtitles.isNotEmpty)
-                          _trackButton(
-                            'Sottotitoli: $subtitleChoiceLabel',
-                            Icons.subtitles_rounded,
-                            _chooseSubtitle,
-                          ),
-                      ],
-                    ),
-                  ],
-                  if (item.overview.isNotEmpty) ...[
-                    _sectionTitle('Trama'),
-                    Text(
-                      item.overview,
-                      style: const TextStyle(
-                        fontSize: 15,
-                        height: 1.55,
-                        color: Color(0xd9f3f1fb),
-                      ),
-                    ),
-                  ],
-                  if (themeMessage.isNotEmpty) ...[
-                    const SizedBox(height: 16),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 9,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.orangeAccent.withValues(alpha: .12),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: Colors.orangeAccent.withValues(alpha: .3),
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.music_note_rounded,
-                            size: 16,
-                            color: Colors.orangeAccent,
-                          ),
-                          const SizedBox(width: 8),
-                          Flexible(
-                            child: Text(
-                              themeMessage,
-                              style: const TextStyle(
-                                color: Colors.orangeAccent,
-                                fontSize: 13,
-                              ),
+                          if (!item.external &&
+                              ['Movie', 'Episode'].contains(item.type))
+                            _actionButton(
+                              Icons.play_arrow,
+                              item.resume > 0 ? 'Riprendi' : 'Riproduci',
+                              play,
+                              primary: true,
+                              autofocus: widget.tv,
                             ),
-                          ),
+                          if (!item.external &&
+                              ['Movie', 'Episode'].contains(item.type))
+                            AnimatedBuilder(
+                              animation: CastController.instance,
+                              builder: (context, _) {
+                                final cast = CastController.instance;
+                                if (!cast.available) {
+                                  return const SizedBox.shrink();
+                                }
+                                return _actionButton(
+                                  cast.connected
+                                      ? Icons.cast_connected_rounded
+                                      : Icons.cast_rounded,
+                                  cast.connected
+                                      ? 'Trasmetti su ${cast.deviceName}'
+                                      : 'Google Cast',
+                                  _openCast,
+                                );
+                              },
+                            ),
+                          if (item.external && item.trailer.isNotEmpty)
+                            _actionButton(
+                              Icons.play_circle_outline,
+                              'Guarda trailer',
+                              _openTrailer,
+                              autofocus: widget.tv,
+                            ),
+                          if (item.external && item.type == 'Movie')
+                            RadarrAddButton(item: item),
+                          if (item.external && item.type == 'Series')
+                            SonarrAddButton(item: item),
                         ],
                       ),
-                    ),
-                  ],
-                  if (cast.isNotEmpty) ...[
-                    _sectionTitle('Cast e regia'),
-                    SizedBox(
-                      height: PersonTile.extentHeight,
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.symmetric(horizontal: 2),
-                        itemCount: cast.length,
-                        separatorBuilder: (_, _) => const SizedBox(width: 8),
-                        itemBuilder: (_, i) => SizedBox(
-                          width: PersonTile.tileWidth,
-                          child: PersonTile(
-                            name: cast[i],
-                            item: item,
-                            emby: emby,
-                            onTap: () => Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) => PersonPage(
-                                  name: cast[i],
-                                  item: item,
-                                  emby: emby,
-                                  open: open,
+                      if (!item.external &&
+                          trackOptions != null &&
+                          ['Movie', 'Episode'].contains(item.type) &&
+                          (trackOptions!.audio.length > 1 ||
+                              trackOptions!.subtitles.isNotEmpty)) ...[
+                        const SizedBox(height: 12),
+                        Wrap(
+                          spacing: 10,
+                          runSpacing: 10,
+                          children: [
+                            if (trackOptions!.audio.length > 1)
+                              _trackButton(
+                                'Audio: $audioChoiceLabel',
+                                Icons.graphic_eq_rounded,
+                                _chooseAudio,
+                              ),
+                            if (trackOptions!.subtitles.isNotEmpty)
+                              _trackButton(
+                                'Sottotitoli: $subtitleChoiceLabel',
+                                Icons.subtitles_rounded,
+                                _chooseSubtitle,
+                              ),
+                          ],
+                        ),
+                      ],
+                      if (item.overview.isNotEmpty) ...[
+                        _sectionTitle('Trama'),
+                        Text(
+                          item.overview,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            height: 1.55,
+                            color: Color(0xd9f3f1fb),
+                          ),
+                        ),
+                      ],
+                      if (themeMessage.isNotEmpty) ...[
+                        const SizedBox(height: 16),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 9,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.orangeAccent.withValues(alpha: .12),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: Colors.orangeAccent.withValues(alpha: .3),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.music_note_rounded,
+                                size: 16,
+                                color: Colors.orangeAccent,
+                              ),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Text(
+                                  themeMessage,
+                                  style: const TextStyle(
+                                    color: Colors.orangeAccent,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      if (cast.isNotEmpty) ...[
+                        _sectionTitle('Cast e regia'),
+                        SizedBox(
+                          height: PersonTile.extentHeight,
+                          child: ListView.separated(
+                            scrollDirection: Axis.horizontal,
+                            padding: const EdgeInsets.symmetric(horizontal: 2),
+                            itemCount: cast.length,
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(width: 8),
+                            itemBuilder: (_, i) => SizedBox(
+                              width: PersonTile.tileWidth,
+                              child: PersonTile(
+                                name: cast[i],
+                                item: item,
+                                emby: emby,
+                                onTap: () => Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => PersonPage(
+                                      name: cast[i],
+                                      item: item,
+                                      emby: emby,
+                                      open: open,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                    ),
-                  ],
-                  if (children.isNotEmpty) ...[
-                    _sectionTitle(item.type == 'Season' ? 'Episodi' : 'Stagioni'),
-                    for (final episode in children)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: surface,
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: line),
-                          ),
-                          child: FocusTile(
-                            radius: 13,
-                            onTap: () => open(episode),
-                            child: Padding(
-                              padding: const EdgeInsets.all(8),
-                              child: Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(8),
-                                    child: SizedBox(
-                                      width: 160,
-                                      height: 90,
-                                      child: Artwork(
-                                        url:
-                                            emby.image(episode, 'Primary') ??
-                                            emby.image(episode, 'Backdrop'),
-                                        alternate: catalogArtwork(
-                                          episode.imdb,
-                                          'poster',
+                      ],
+                      if (children.isNotEmpty) ...[
+                        _sectionTitle(
+                          item.type == 'Season' ? 'Episodi' : 'Stagioni',
+                        ),
+                        for (final episode in children)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: surface,
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(color: line),
+                              ),
+                              child: FocusTile(
+                                radius: 13,
+                                onTap: () => open(episode),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(8),
+                                  child: Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      ClipRRect(
+                                        borderRadius: BorderRadius.circular(8),
+                                        child: SizedBox(
+                                          width: 160,
+                                          height: 90,
+                                          child: Artwork(
+                                            url:
+                                                emby.image(
+                                                  episode,
+                                                  'Primary',
+                                                ) ??
+                                                emby.image(episode, 'Backdrop'),
+                                            alternate: catalogArtwork(
+                                              episode.imdb,
+                                              'poster',
+                                            ),
+                                            headers: episode.external
+                                                ? null
+                                                : emby.headers,
+                                          ),
                                         ),
-                                        headers: episode.external
-                                            ? null
-                                            : emby.headers,
                                       ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 14),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          episode.title,
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            fontWeight: FontWeight.w600,
-                                            fontSize: 15,
-                                            height: 1.25,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 4),
-                                        Text(
-                                          [
-                                            if (episode.type == 'Episode')
-                                              'E${(episode.raw['IndexNumber'] as num?)?.toInt() ?? ''}',
-                                            if (episode.type == 'Season')
-                                              ((episode.raw['IndexNumber'] as num?)?.toInt() ?? 0) == 0
-                                                  ? 'Speciali'
-                                                  : 'Stagione ${(episode.raw['IndexNumber'] as num?)?.toInt()}',
-                                            if (episode.duration > 0)
-                                              _formatDuration(episode.duration),
-                                          ].where((part) => part.isNotEmpty).join(' · '),
-                                          style: const TextStyle(
-                                            fontSize: 12.5,
-                                            color: textMuted,
-                                          ),
-                                        ),
-                                        if (episode.resume > 0 &&
-                                            episode.duration > 0) ...[
-                                          const SizedBox(height: 6),
-                                          ClipRRect(
-                                            borderRadius: BorderRadius.circular(2),
-                                            child: SizedBox(
-                                              height: 3,
-                                              width: 160,
-                                              child: LinearProgressIndicator(
-                                                value: (episode.resume /
-                                                        episode.duration)
-                                                    .clamp(0.0, 1.0)
-                                                    .toDouble(),
-                                                backgroundColor: Colors.white12,
-                                                color: accent,
+                                      const SizedBox(width: 14),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              episode.title,
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                fontWeight: FontWeight.w600,
+                                                fontSize: 15,
+                                                height: 1.25,
                                               ),
                                             ),
-                                          ),
-                                        ],
-                                        if (episode.overview.isNotEmpty) ...[
-                                          const SizedBox(height: 6),
-                                          Text(
-                                            episode.overview,
-                                            maxLines: 2,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                              fontSize: 13,
-                                              height: 1.35,
-                                              color: textMuted,
+                                            const SizedBox(height: 4),
+                                            Text(
+                                              [
+                                                if (episode.type == 'Episode')
+                                                  'E${(episode.raw['IndexNumber'] as num?)?.toInt() ?? ''}',
+                                                if (episode.type == 'Season')
+                                                  ((episode.raw['IndexNumber']
+                                                                      as num?)
+                                                                  ?.toInt() ??
+                                                              0) ==
+                                                          0
+                                                      ? 'Speciali'
+                                                      : 'Stagione ${(episode.raw['IndexNumber'] as num?)?.toInt()}',
+                                                if (episode.duration > 0)
+                                                  _formatDuration(
+                                                    episode.duration,
+                                                  ),
+                                              ].where((part) => part.isNotEmpty).join(' · '),
+                                              style: const TextStyle(
+                                                fontSize: 12.5,
+                                                color: textMuted,
+                                              ),
                                             ),
-                                          ),
-                                        ],
-                                      ],
-                                    ),
+                                            if (episode.resume > 0 &&
+                                                episode.duration > 0) ...[
+                                              const SizedBox(height: 6),
+                                              ClipRRect(
+                                                borderRadius:
+                                                    BorderRadius.circular(2),
+                                                child: SizedBox(
+                                                  height: 3,
+                                                  width: 160,
+                                                  child: LinearProgressIndicator(
+                                                    value:
+                                                        (episode.resume /
+                                                                episode
+                                                                    .duration)
+                                                            .clamp(0.0, 1.0)
+                                                            .toDouble(),
+                                                    backgroundColor:
+                                                        Colors.white12,
+                                                    color: accent,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                            if (episode
+                                                .overview
+                                                .isNotEmpty) ...[
+                                              const SizedBox(height: 6),
+                                              Text(
+                                                episode.overview,
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  fontSize: 13,
+                                                  height: 1.35,
+                                                  color: textMuted,
+                                                ),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      ),
+                                    ],
                                   ),
-                                ],
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                      if (similar.isNotEmpty) ...[
+                        _sectionTitle(
+                          item.type == 'Series'
+                              ? 'Serie simili'
+                              : 'Film simili',
+                        ),
+                        SizedBox(
+                          height: TitleTile.extentHeight(180),
+                          child: ListView.separated(
+                            scrollDirection: Axis.horizontal,
+                            padding: const EdgeInsets.symmetric(horizontal: 2),
+                            itemCount: similar.length,
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(width: 8),
+                            itemBuilder: (_, i) => SizedBox(
+                              width: 180,
+                              child: TitleTile(
+                                item: similar[i],
+                                emby: emby,
+                                onTap: () => open(similar[i]),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                  ],
-                  if (similar.isNotEmpty) ...[
-                    _sectionTitle(
-                      item.type == 'Series' ? 'Serie simili' : 'Film simili',
-                    ),
-                    SizedBox(
-                      height: TitleTile.extentHeight(180),
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.symmetric(horizontal: 2),
-                        itemCount: similar.length,
-                        separatorBuilder: (_, _) => const SizedBox(width: 8),
-                        itemBuilder: (_, i) => SizedBox(
-                          width: 180,
-                          child: TitleTile(
-                            item: similar[i],
-                            emby: emby,
-                            onTap: () => open(similar[i]),
+                      ],
+                      if (directed.isNotEmpty) ...[
+                        _sectionTitle('Dallo stesso regista'),
+                        SizedBox(
+                          height: TitleTile.extentHeight(180),
+                          child: ListView.separated(
+                            scrollDirection: Axis.horizontal,
+                            padding: const EdgeInsets.symmetric(horizontal: 2),
+                            itemCount: directed.length,
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(width: 8),
+                            itemBuilder: (_, i) => SizedBox(
+                              width: 180,
+                              child: TitleTile(
+                                item: directed[i],
+                                emby: emby,
+                                onTap: () => open(directed[i]),
+                              ),
+                            ),
                           ),
                         ),
-                      ),
-                    ),
-                  ],
-                  if (directed.isNotEmpty) ...[
-                    _sectionTitle('Dallo stesso regista'),
-                    SizedBox(
-                      height: TitleTile.extentHeight(180),
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.symmetric(horizontal: 2),
-                        itemCount: directed.length,
-                        separatorBuilder: (_, _) => const SizedBox(width: 8),
-                        itemBuilder: (_, i) => SizedBox(
-                          width: 180,
-                          child: TitleTile(
-                            item: directed[i],
-                            emby: emby,
-                            onTap: () => open(directed[i]),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+                      ],
                       if (notice.isNotEmpty) ...[
                         const SizedBox(height: 16),
                         Text(
                           notice,
-                          style: const TextStyle(fontSize: 13, color: textMuted),
+                          style: const TextStyle(
+                            fontSize: 13,
+                            color: textMuted,
+                          ),
                         ),
                       ],
                     ],
@@ -4890,12 +4974,14 @@ class LoonaSeekBar extends StatefulWidget {
   final ValueListenable<Duration> position, duration;
   final Duration fallbackDuration;
   final ValueChanged<Duration> onSeek;
+  final bool focused;
   const LoonaSeekBar({
     super.key,
     required this.position,
     required this.duration,
     required this.fallbackDuration,
     required this.onSeek,
+    this.focused = false,
   });
   @override
   State<LoonaSeekBar> createState() => _LoonaSeekBarState();
@@ -4903,6 +4989,7 @@ class LoonaSeekBar extends StatefulWidget {
 
 class _LoonaSeekBarState extends State<LoonaSeekBar> {
   double? drag;
+  bool hovered = false;
 
   Duration get total => widget.duration.value > Duration.zero
       ? widget.duration.value
@@ -4915,9 +5002,8 @@ class _LoonaSeekBarState extends State<LoonaSeekBar> {
     return ((local.dx - inset) / usable).clamp(0.0, 1.0);
   }
 
-  Duration at(double fraction) => Duration(
-    milliseconds: (total.inMilliseconds * fraction).round(),
-  );
+  Duration at(double fraction) =>
+      Duration(milliseconds: (total.inMilliseconds * fraction).round());
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -4939,27 +5025,27 @@ class _LoonaSeekBarState extends State<LoonaSeekBar> {
               fraction: fraction,
               enabled: canSeek,
               dragging: drag != null,
+              active: widget.focused || hovered || drag != null,
             ),
           );
           if (canSeek) {
             bar = MouseRegion(
               cursor: SystemMouseCursors.click,
+              onEnter: (_) => setState(() => hovered = true),
+              onExit: (_) => setState(() => hovered = false),
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTapDown: (d) => setState(
-                  () => drag = fractionAt(d.localPosition, width),
-                ),
+                onTapDown: (d) =>
+                    setState(() => drag = fractionAt(d.localPosition, width)),
                 onTapUp: (d) {
                   final value = fractionAt(d.localPosition, width);
                   setState(() => drag = null);
                   widget.onSeek(at(value));
                 },
-                onHorizontalDragStart: (d) => setState(
-                  () => drag = fractionAt(d.localPosition, width),
-                ),
-                onHorizontalDragUpdate: (d) => setState(
-                  () => drag = fractionAt(d.localPosition, width),
-                ),
+                onHorizontalDragStart: (d) =>
+                    setState(() => drag = fractionAt(d.localPosition, width)),
+                onHorizontalDragUpdate: (d) =>
+                    setState(() => drag = fractionAt(d.localPosition, width)),
                 onHorizontalDragEnd: (_) {
                   final value = drag;
                   setState(() => drag = null);
@@ -4980,11 +5066,12 @@ class _LoonaSeekBarState extends State<LoonaSeekBar> {
 class _LoonaSeekPainter extends CustomPainter {
   static const double inset = 14;
   final double fraction;
-  final bool enabled, dragging;
+  final bool enabled, dragging, active;
   const _LoonaSeekPainter({
     required this.fraction,
     required this.enabled,
     required this.dragging,
+    this.active = false,
   });
 
   @override
@@ -5020,14 +5107,26 @@ class _LoonaSeekPainter extends CustomPainter {
       canvas.drawLine(start, Offset(x, midY), active);
     }
 
-    final radius = dragging ? 11.5 : 10.0;
+    final glowing = dragging || active;
+    final radius = dragging ? 11.5 : (active ? 10.8 : 10.0);
     canvas.drawCircle(
       thumb,
-      radius + (dragging ? 7 : 5),
+      radius + (glowing ? 9 : 5),
       Paint()
-        ..color = accent.withValues(alpha: enabled ? (dragging ? .28 : .16) : .06)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
+        ..color = accent.withValues(
+          alpha: enabled ? (glowing ? .38 : .16) : .06,
+        )
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, glowing ? 9 : 6),
     );
+    if (enabled && glowing) {
+      canvas.drawCircle(
+        thumb,
+        radius + 4,
+        Paint()
+          ..color = mint.withValues(alpha: .20)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
+      );
+    }
     canvas.drawCircle(
       thumb,
       radius,
@@ -5038,8 +5137,34 @@ class _LoonaSeekPainter extends CustomPainter {
       radius,
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.4
-        ..color = accent.withValues(alpha: enabled ? .8 : .25),
+        ..strokeWidth = glowing ? 1.8 : 1.4
+        ..color = accent.withValues(alpha: enabled ? (glowing ? 1 : .8) : .25),
+    );
+
+    final scale = radius / 10;
+    final crater = Paint()
+      ..color = const Color(
+        0xff3b2d73,
+      ).withValues(alpha: enabled ? (glowing ? .58 : .42) : .18);
+    canvas.drawCircle(
+      thumb + Offset(-3.4 * scale, -2.8 * scale),
+      2.2 * scale,
+      crater,
+    );
+    canvas.drawCircle(
+      thumb + Offset(2.5 * scale, 2.0 * scale),
+      1.75 * scale,
+      crater,
+    );
+    canvas.drawCircle(
+      thumb + Offset(2.9 * scale, -3.4 * scale),
+      1.15 * scale,
+      crater,
+    );
+    canvas.drawCircle(
+      thumb + Offset(-1.0 * scale, 4.0 * scale),
+      1.25 * scale,
+      crater,
     );
 
     final inner = radius - 1.8;
@@ -5054,7 +5179,11 @@ class _LoonaSeekPainter extends CustomPainter {
         lit.lineTo(thumb.dx, thumb.dy - inner);
       } else {
         lit.arcTo(
-          Rect.fromCenter(center: thumb, width: 2 * rx.abs(), height: 2 * inner),
+          Rect.fromCenter(
+            center: thumb,
+            width: 2 * rx.abs(),
+            height: 2 * inner,
+          ),
           math.pi / 2,
           rx > 0 ? -math.pi : math.pi,
           false,
@@ -5068,7 +5197,11 @@ class _LoonaSeekPainter extends CustomPainter {
         lit.lineTo(thumb.dx, thumb.dy + inner);
       } else {
         lit.arcTo(
-          Rect.fromCenter(center: thumb, width: 2 * rx.abs(), height: 2 * inner),
+          Rect.fromCenter(
+            center: thumb,
+            width: 2 * rx.abs(),
+            height: 2 * inner,
+          ),
           -math.pi / 2,
           rx > 0 ? math.pi : -math.pi,
           false,
@@ -5091,7 +5224,8 @@ class _LoonaSeekPainter extends CustomPainter {
   bool shouldRepaint(_LoonaSeekPainter old) =>
       old.fraction != fraction ||
       old.enabled != enabled ||
-      old.dragging != dragging;
+      old.dragging != dragging ||
+      old.active != active;
 }
 
 class PlaybackPage extends StatefulWidget {
@@ -5132,6 +5266,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
   final FocusNode playFocus = FocusNode(debugLabel: 'Play');
   final FocusNode rootFocus = FocusNode(debugLabel: 'Player');
   final FocusNode backFocus = FocusNode(debugLabel: 'Back');
+  final FocusNode seekFocus = FocusNode(debugLabel: 'Seek');
+  bool seekFocused = false;
   final FocusNode rewindFocus = FocusNode(debugLabel: 'Rewind');
   final FocusNode forwardFocus = FocusNode(debugLabel: 'Forward');
   final FocusNode audioFocus = FocusNode(debugLabel: 'AudioTrack');
@@ -5160,9 +5296,18 @@ class _PlaybackPageState extends State<PlaybackPage> {
 
   bool languageMatches(String preferred, String available) {
     const iso639 = {
-      'ar': 'ara', 'de': 'deu', 'en': 'eng', 'es': 'spa',
-      'fr': 'fra', 'it': 'ita', 'ja': 'jpn', 'ko': 'kor',
-      'nl': 'nld', 'pt': 'por', 'ru': 'rus', 'zh': 'zho',
+      'ar': 'ara',
+      'de': 'deu',
+      'en': 'eng',
+      'es': 'spa',
+      'fr': 'fra',
+      'it': 'ita',
+      'ja': 'jpn',
+      'ko': 'kor',
+      'nl': 'nld',
+      'pt': 'por',
+      'ru': 'rus',
+      'zh': 'zho',
     };
     String code(String value) {
       final base = value
@@ -5179,6 +5324,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     if (wanted.isEmpty || actual.isEmpty) return false;
     return wanted == actual;
   }
+
   void reveal({bool focusPlay = false}) {
     if (!mounted) return;
     if (!controls) setState(() => controls = true);
@@ -5345,7 +5491,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
         }
       }
       final preferredAudio = prefs.getString('preferredAudioLanguage') ?? '';
-      final preferredSubtitle = prefs.getString('preferredSubtitleLanguage') ?? '';
+      final preferredSubtitle =
+          prefs.getString('preferredSubtitleLanguage') ?? '';
       final savedAudioIndex = int.tryParse(
         prefs.getString('audioTrack:${widget.item.id}') ?? '',
       );
@@ -5354,34 +5501,42 @@ class _PlaybackPageState extends State<PlaybackPage> {
       );
       plan = await openPlan();
       final initialPlan = plan!;
-      final preferredAudioTrack = initialPlan.audioTracks
+      final preferredAudioTrack =
+          initialPlan.audioTracks
               .where((track) => track.index == savedAudioIndex)
               .firstOrNull ??
           initialPlan.audioTracks
-          .where((track) => languageMatches(preferredAudio, track.language))
-          .firstOrNull;
-          final hasSavedAudioTrack = savedAudioIndex != null &&
-            initialPlan.audioTracks.any((track) => track.index == savedAudioIndex);
-      selectedServerAudio = preferredAudioTrack != null &&
-              !preferredAudioTrack.isDefault
+              .where((track) => languageMatches(preferredAudio, track.language))
+              .firstOrNull;
+      final hasSavedAudioTrack =
+          savedAudioIndex != null &&
+          initialPlan.audioTracks.any(
+            (track) => track.index == savedAudioIndex,
+          );
+      selectedServerAudio =
+          preferredAudioTrack != null && !preferredAudioTrack.isDefault
           ? preferredAudioTrack.index
           : null;
-      final preferredSubtitleTrack = initialPlan.subtitleTracks
+      final preferredSubtitleTrack =
+          initialPlan.subtitleTracks
               .where((track) => track.index == savedSubtitleIndex)
               .firstOrNull ??
           initialPlan.subtitleTracks
-          .where((track) =>
-            languageMatches(preferredSubtitle, track.language))
-          .firstOrNull;
-      final hasSavedSubtitleTrack = savedSubtitleIndex != null &&
-          initialPlan.subtitleTracks
-              .any((track) => track.index == savedSubtitleIndex);
-      selectedServerSubtitle = preferredSubtitle == '__off' ||
-              savedSubtitleIndex == -1
+              .where(
+                (track) => languageMatches(preferredSubtitle, track.language),
+              )
+              .firstOrNull;
+      final hasSavedSubtitleTrack =
+          savedSubtitleIndex != null &&
+          initialPlan.subtitleTracks.any(
+            (track) => track.index == savedSubtitleIndex,
+          );
+      selectedServerSubtitle =
+          preferredSubtitle == '__off' || savedSubtitleIndex == -1
           ? -1
           : preferredSubtitleTrack != null && !preferredSubtitleTrack.isDefault
-              ? preferredSubtitleTrack.index
-              : null;
+          ? preferredSubtitleTrack.index
+          : null;
       final chooseAudio = selectedServerAudio != null;
       final chooseSubtitle =
           selectedServerSubtitle != null && selectedServerSubtitle != -1;
@@ -5404,17 +5559,21 @@ class _PlaybackPageState extends State<PlaybackPage> {
       );
       if (!chooseAudio && !hasSavedAudioTrack && preferredAudio.isNotEmpty) {
         final nativeAudio = player.state.tracks.audio
-            .where((track) => languageMatches(preferredAudio, track.language ?? ''))
+            .where(
+              (track) => languageMatches(preferredAudio, track.language ?? ''),
+            )
             .firstOrNull;
         if (nativeAudio != null) await player.setAudioTrack(nativeAudio);
       }
-        if (!chooseSubtitle &&
+      if (!chooseSubtitle &&
           !hasSavedSubtitleTrack &&
           preferredSubtitle.isNotEmpty) {
         final nativeSubtitle = player.state.tracks.subtitle
-            .where((track) =>
-                track.id != 'no' &&
-                languageMatches(preferredSubtitle, track.language ?? ''))
+            .where(
+              (track) =>
+                  track.id != 'no' &&
+                  languageMatches(preferredSubtitle, track.language ?? ''),
+            )
             .firstOrNull;
         if (nativeSubtitle != null) {
           await player.setSubtitleTrack(nativeSubtitle);
@@ -5430,10 +5589,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   Future<String> playbackFailureMessage(Uri url) async {
     try {
       final response = await http
-          .get(
-            url,
-            headers: {...widget.emby.headers, 'Range': 'bytes=0-1024'},
-          )
+          .get(url, headers: {...widget.emby.headers, 'Range': 'bytes=0-1024'})
           .timeout(const Duration(seconds: 10));
       if (response.statusCode == 404 &&
           response.body.contains('Could not find a part of the path')) {
@@ -5535,7 +5691,11 @@ class _PlaybackPageState extends State<PlaybackPage> {
         sourceId: current.sourceId,
       );
       await player.open(
-        Media(nextPlan.url.toString(), httpHeaders: widget.emby.headers, start: at),
+        Media(
+          nextPlan.url.toString(),
+          httpHeaders: widget.emby.headers,
+          start: at,
+        ),
         play: wasPlaying,
       );
       if (!mounted) return;
@@ -5652,6 +5812,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     playFocus.dispose();
     rootFocus.dispose();
     backFocus.dispose();
+    seekFocus.dispose();
     rewindFocus.dispose();
     forwardFocus.dispose();
     audioFocus.dispose();
@@ -5702,10 +5863,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     await switchServerTracks(subtitleIndex: index);
   }
 
-  Future<void> switchServerTracks({
-    int? audioIndex,
-    int? subtitleIndex,
-  }) async {
+  Future<void> switchServerTracks({int? audioIndex, int? subtitleIndex}) async {
     final previous = plan;
     if (previous == null) return;
     final nextAudio = audioIndex ?? selectedServerAudio;
@@ -5773,7 +5931,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
             final serverTracks =
                 plan?.audioTracks ?? const <ServerAudioTrack>[];
             final serverSubtitleTracks =
-              plan?.subtitleTracks ?? const <ServerSubtitleTrack>[];
+                plan?.subtitleTracks ?? const <ServerSubtitleTrack>[];
             final useServer =
                 audio &&
                 plan?.method != 'DirectPlay' &&
@@ -5788,7 +5946,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
                     if (!audio)
                       FocusTile(
                         autofocus: true,
-                        selected: selected.subtitle.id == 'no' ||
+                        selected:
+                            selected.subtitle.id == 'no' ||
                             selectedServerSubtitle == -1,
                         onTap: () async {
                           if (serverSubtitleTracks.isNotEmpty) {
@@ -5798,7 +5957,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
                           }
                           await player.setSubtitleTrack(SubtitleTrack.no());
                           final prefs = await SharedPreferences.getInstance();
-                          await prefs.setString('preferredSubtitleLanguage', '__off');
+                          await prefs.setString(
+                            'preferredSubtitleLanguage',
+                            '__off',
+                          );
                           await prefs.setString(
                             'subtitleTrack:${widget.item.id}',
                             '-1',
@@ -5861,7 +6023,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
                             final prefs = await SharedPreferences.getInstance();
                             await prefs.remove('audioTrack:${widget.item.id}');
                             if (t.language?.isNotEmpty == true) {
-                              await prefs.setString('preferredAudioLanguage', t.language!);
+                              await prefs.setString(
+                                'preferredAudioLanguage',
+                                t.language!,
+                              );
                             }
                             if (dialogContext.mounted) {
                               Navigator.pop(dialogContext);
@@ -5878,8 +6043,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
                     else if (serverSubtitleTracks.isNotEmpty)
                       for (final track in serverSubtitleTracks)
                         FocusTile(
-                          selected: selectedServerSubtitle == track.index ||
-                              (selectedServerSubtitle == null && track.isDefault),
+                          selected:
+                              selectedServerSubtitle == track.index ||
+                              (selectedServerSubtitle == null &&
+                                  track.isDefault),
                           onTap: () async {
                             Navigator.pop(dialogContext);
                             try {
@@ -5887,15 +6054,22 @@ class _PlaybackPageState extends State<PlaybackPage> {
                             } catch (e) {
                               if (mounted) {
                                 ScaffoldMessenger.of(this.context).showSnackBar(
-                                  SnackBar(content: Text('Cambio sottotitoli non riuscito: $e')),
+                                  SnackBar(
+                                    content: Text(
+                                      'Cambio sottotitoli non riuscito: $e',
+                                    ),
+                                  ),
                                 );
                               }
                             }
                           },
                           child: trackLabel(
-                            track.label.isEmpty ? 'Sottotitolo ${track.index + 1}' : track.label,
+                            track.label.isEmpty
+                                ? 'Sottotitolo ${track.index + 1}'
+                                : track.label,
                             selectedServerSubtitle == track.index ||
-                              (selectedServerSubtitle == null && track.isDefault),
+                                (selectedServerSubtitle == null &&
+                                    track.isDefault),
                           ),
                         )
                     else
@@ -5907,7 +6081,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
                           onTap: () async {
                             await player.setSubtitleTrack(t);
                             final prefs = await SharedPreferences.getInstance();
-                            await prefs.remove('subtitleTrack:${widget.item.id}');
+                            await prefs.remove(
+                              'subtitleTrack:${widget.item.id}',
+                            );
                             if (t.language?.isNotEmpty == true) {
                               await prefs.setString(
                                 'preferredSubtitleLanguage',
@@ -6018,6 +6194,26 @@ class _PlaybackPageState extends State<PlaybackPage> {
                           ),
                       ],
                     ),
+                    const SizedBox(height: 8),
+                    const Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text('Carattere'),
+                    ),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        for (final entry in SubtitleAppearance.fonts.entries)
+                          ChoiceChip(
+                            label: Text(entry.value),
+                            selected: style.font == entry.key,
+                            onSelected: (_) =>
+                                change(style.copy(font: entry.key)),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
                     Text('Sfondo · ${(style.background * 100).round()}%'),
                     Slider(
                       value: style.background,
@@ -6173,250 +6369,357 @@ class _PlaybackPageState extends State<PlaybackPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Focus(
-    focusNode: rootFocus,
-    autofocus: true,
-    onKeyEvent: (node, event) {
-      if (event is! KeyDownEvent) return KeyEventResult.ignored;
-      if (!controls) {
-        reveal(focusPlay: true);
-        return KeyEventResult.handled;
-      }
-      reveal();
-      return KeyEventResult.ignored;
-    },
-    child: Scaffold(
-      backgroundColor: Colors.black,
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          Video(
-            controller: video,
-            controls: NoVideoControls,
-            fit: BoxFit.contain,
-            filterQuality: FilterQuality.low,
-            subtitleViewConfiguration: subtitleAppearance.view(
-              MediaQuery.sizeOf(context).height,
+  Widget build(BuildContext context) {
+    final logo = widget.emby.image(widget.item, 'Logo');
+    final headers = widget.item.external ? null : widget.emby.headers;
+    return Focus(
+      focusNode: rootFocus,
+      autofocus: true,
+      onKeyEvent: (node, event) {
+        if (event is! KeyDownEvent) return KeyEventResult.ignored;
+        if (!controls) {
+          reveal(focusPlay: true);
+          return KeyEventResult.handled;
+        }
+        reveal();
+        return KeyEventResult.ignored;
+      },
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            Video(
+              controller: video,
+              controls: NoVideoControls,
+              fit: BoxFit.contain,
+              filterQuality: FilterQuality.low,
+              subtitleViewConfiguration: subtitleAppearance.view(
+                MediaQuery.sizeOf(context).height,
+              ),
             ),
-          ),
-          Positioned.fill(
-            child: GestureDetector(
-              behavior: HitTestBehavior.translucent,
-              onTap: () {
-                if (controls) {
-                  hideTimer?.cancel();
-                  setState(() => controls = false);
-                } else {
-                  reveal();
-                }
-              },
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: () {
+                  if (controls) {
+                    hideTimer?.cancel();
+                    setState(() => controls = false);
+                  } else {
+                    reveal();
+                  }
+                },
+              ),
             ),
-          ),
-          if (controls || error.isNotEmpty)
-            SafeArea(
-              child: Column(
-                children: [
-                  Container(
-                    decoration: const BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [Color(0xcc000000), Colors.transparent],
-                      ),
-                    ),
-                    padding: const EdgeInsets.fromLTRB(8, 6, 16, 22),
-                    child: Row(
-                      children: [
-                        if (widget.tv)
-                          FocusTile(
-                            focusNode: backFocus,
-                            radius: 999,
-                            ringColor: Colors.white,
-                            focusScale: 1.08,
-                            onTap: () => Navigator.pop(context),
-                            child: const Padding(
-                              padding: EdgeInsets.all(8),
-                              child: Icon(Icons.arrow_back_rounded),
-                            ),
-                          )
-                        else
-                          IconButton(
-                            onPressed: () => Navigator.pop(context),
-                            icon: const Icon(Icons.arrow_back_rounded),
-                          ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            widget.item.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 20,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: -.2,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const Spacer(),
-                  if (error.isNotEmpty)
+            if (controls || error.isNotEmpty)
+              SafeArea(
+                child: Column(
+                  children: [
                     Container(
-                      margin: const EdgeInsets.symmetric(horizontal: 24),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 20,
-                        vertical: 14,
-                      ),
-                      decoration: BoxDecoration(
-                        color: surface.withValues(alpha: .92),
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: line),
-                      ),
-                      child: Text(
-                        error,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 15,
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [Color(0xcc000000), Colors.transparent],
                         ),
                       ),
-                    ),
-                  Container(
-                    decoration: const BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.bottomCenter,
-                        end: Alignment.topCenter,
-                        colors: [
-                          Color(0xe6000000),
-                          Color(0x80000000),
-                          Colors.transparent,
+                      padding: const EdgeInsets.fromLTRB(8, 6, 16, 22),
+                      child: Row(
+                        children: [
+                          if (widget.tv)
+                            FocusTile(
+                              focusNode: backFocus,
+                              radius: 999,
+                              ringColor: Colors.white,
+                              focusScale: 1.08,
+                              onTap: () => Navigator.pop(context),
+                              child: const Padding(
+                                padding: EdgeInsets.all(8),
+                                child: Icon(Icons.arrow_back_rounded),
+                              ),
+                            )
+                          else
+                            IconButton(
+                              onPressed: () => Navigator.pop(context),
+                              icon: const Icon(Icons.arrow_back_rounded),
+                            ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Row(
+                              children: [
+                                if (logo != null)
+                                  Flexible(
+                                    child: SizedBox(
+                                      height: 40,
+                                      child: Artwork(
+                                        url: logo,
+                                        headers: headers,
+                                        fit: BoxFit.contain,
+                                        alignment: Alignment.centerLeft,
+                                        fallback: Text(
+                                          widget.item.title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: 20,
+                                            fontWeight: FontWeight.w700,
+                                            letterSpacing: -.2,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  )
+                                else
+                                  Expanded(
+                                    child: Text(
+                                      widget.item.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 20,
+                                        fontWeight: FontWeight.w700,
+                                        letterSpacing: -.2,
+                                      ),
+                                    ),
+                                  ),
+                                const SizedBox(width: 10),
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Image.asset(
+                                      'assets/branding/loona-icon.png',
+                                      width: 28,
+                                      height: 28,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    const Text(
+                                      'Loona',
+                                      style: TextStyle(
+                                        fontSize: 17,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
                         ],
-                        stops: [0, .55, 1],
                       ),
                     ),
-                    padding: EdgeInsets.fromLTRB(
-                      24,
-                      44,
-                      24,
-                      widget.tv ? 16 : 12,
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        ListenableBuilder(
-                          listenable: Listenable.merge([playhead, length]),
-                          builder: (context, _) {
-                            final fallback = Duration(
-                              seconds: widget.item.duration.round(),
-                            );
-                            final total = length.value > Duration.zero
-                                ? length.value
-                                : fallback;
-                            final current =
-                                total > Duration.zero && playhead.value > total
-                                ? total
-                                : playhead.value;
-                            return Column(
+                    const Spacer(),
+                    if (error.isNotEmpty)
+                      Container(
+                        margin: const EdgeInsets.symmetric(horizontal: 24),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 14,
+                        ),
+                        decoration: BoxDecoration(
+                          color: surface.withValues(alpha: .92),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: line),
+                        ),
+                        child: Text(
+                          error,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 15,
+                          ),
+                        ),
+                      ),
+                    Container(
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.bottomCenter,
+                          end: Alignment.topCenter,
+                          colors: [
+                            Color(0xe6000000),
+                            Color(0x80000000),
+                            Colors.transparent,
+                          ],
+                          stops: [0, .55, 1],
+                        ),
+                      ),
+                      padding: EdgeInsets.fromLTRB(
+                        24,
+                        44,
+                        24,
+                        widget.tv ? 16 : 12,
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ListenableBuilder(
+                            listenable: Listenable.merge([playhead, length]),
+                            builder: (context, _) {
+                              final fallback = Duration(
+                                seconds: widget.item.duration.round(),
+                              );
+                              final total = length.value > Duration.zero
+                                  ? length.value
+                                  : fallback;
+                              final current =
+                                  total > Duration.zero &&
+                                      playhead.value > total
+                                  ? total
+                                  : playhead.value;
+                              return Column(
+                                children: [
+                                  Focus(
+                                    focusNode: widget.tv ? seekFocus : null,
+                                    canRequestFocus: widget.tv,
+                                    onFocusChange: (focused) {
+                                      if (widget.tv) {
+                                        setState(() => seekFocused = focused);
+                                      }
+                                    },
+                                    onKeyEvent: (node, event) {
+                                      if (!widget.tv ||
+                                          event is! KeyDownEvent) {
+                                        return KeyEventResult.ignored;
+                                      }
+                                      if (event.logicalKey ==
+                                          LogicalKeyboardKey.arrowLeft) {
+                                        seekTo(
+                                          position -
+                                              const Duration(seconds: 10),
+                                        );
+                                        return KeyEventResult.handled;
+                                      }
+                                      if (event.logicalKey ==
+                                          LogicalKeyboardKey.arrowRight) {
+                                        seekTo(
+                                          position +
+                                              const Duration(seconds: 10),
+                                        );
+                                        return KeyEventResult.handled;
+                                      }
+                                      return KeyEventResult.ignored;
+                                    },
+                                    child: LoonaSeekBar(
+                                      position: playhead,
+                                      duration: length,
+                                      fallbackDuration: fallback,
+                                      onSeek: seekTo,
+                                      focused: widget.tv && seekFocused,
+                                    ),
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                    ),
+                                    child: Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Text(clock(current), style: timeStyle),
+                                        Text(clock(total), style: timeStyle),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              );
+                            },
+                          ),
+                          const SizedBox(height: 10),
+                          SizedBox(
+                            height: widget.tv ? 54 : 52,
+                            child: Stack(
+                              alignment: Alignment.center,
                               children: [
-                                ExcludeFocus(
-                                  excluding: widget.tv,
-                                  child: LoonaSeekBar(
-                                    position: playhead,
-                                    duration: length,
-                                    fallbackDuration: fallback,
-                                    onSeek: seekTo,
-                                  ),
-                                ),
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                  ),
+                                Align(
+                                  alignment: Alignment.centerRight,
                                   child: Row(
-                                    mainAxisAlignment:
-                                        MainAxisAlignment.spaceBetween,
+                                    mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Text(clock(current), style: timeStyle),
-                                      Text(clock(total), style: timeStyle),
+                                      controlButton(
+                                        Icons.audiotrack_rounded,
+                                        'Audio',
+                                        () => tracks(true),
+                                        focusNode: audioFocus,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      controlButton(
+                                        Icons.subtitles_rounded,
+                                        'Sottotitoli',
+                                        () => tracks(false),
+                                        focusNode: subtitleFocus,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      controlButton(
+                                        Icons.high_quality_rounded,
+                                        'Qualità',
+                                        qualityDialog,
+                                        focusNode: qualityFocus,
+                                      ),
+                                      if (!widget.tv &&
+                                          CastController
+                                              .instance
+                                              .available) ...[
+                                        const SizedBox(width: 6),
+                                        controlButton(
+                                          Icons.cast_rounded,
+                                          'Trasmetti',
+                                          _castFromPlayer,
+                                        ),
+                                      ],
                                     ],
                                   ),
                                 ),
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    controlButton(
+                                      Icons.replay_10_rounded,
+                                      'Indietro 10 s',
+                                      () => seekTo(
+                                        position - const Duration(seconds: 10),
+                                      ),
+                                      focusNode: rewindFocus,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    StreamBuilder<bool>(
+                                      stream: player.stream.playing,
+                                      initialData: false,
+                                      builder: (_, state) => controlButton(
+                                        state.data == true
+                                            ? Icons.pause_rounded
+                                            : Icons.play_arrow_rounded,
+                                        state.data == true
+                                            ? 'Pausa'
+                                            : 'Riproduci',
+                                        player.playOrPause,
+                                        focusNode: playFocus,
+                                        primary: true,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    controlButton(
+                                      Icons.forward_10_rounded,
+                                      'Avanti 10 s',
+                                      () => seekTo(
+                                        position + const Duration(seconds: 10),
+                                      ),
+                                      focusNode: forwardFocus,
+                                    ),
+                                  ],
+                                ),
                               ],
-                            );
-                          },
-                        ),
-                        const SizedBox(height: 10),
-                        Wrap(
-                          alignment: WrapAlignment.center,
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            controlButton(
-                              Icons.replay_10_rounded,
-                              'Indietro 10 s',
-                              () => seekTo(
-                                position - const Duration(seconds: 10),
-                              ),
-                              focusNode: rewindFocus,
                             ),
-                            StreamBuilder<bool>(
-                              stream: player.stream.playing,
-                              initialData: false,
-                              builder: (_, state) => controlButton(
-                                state.data == true
-                                    ? Icons.pause_rounded
-                                    : Icons.play_arrow_rounded,
-                                state.data == true ? 'Pausa' : 'Riproduci',
-                                player.playOrPause,
-                                focusNode: playFocus,
-                                primary: true,
-                              ),
-                            ),
-                            controlButton(
-                              Icons.forward_10_rounded,
-                              'Avanti 10 s',
-                              () => seekTo(
-                                position + const Duration(seconds: 10),
-                              ),
-                              focusNode: forwardFocus,
-                            ),
-                            controlButton(
-                              Icons.audiotrack_rounded,
-                              'Audio',
-                              () => tracks(true),
-                              focusNode: audioFocus,
-                            ),
-                            controlButton(
-                              Icons.subtitles_rounded,
-                              'Sottotitoli',
-                              () => tracks(false),
-                              focusNode: subtitleFocus,
-                            ),
-                            controlButton(
-                              Icons.high_quality_rounded,
-                              'Qualità',
-                              qualityDialog,
-                              focusNode: qualityFocus,
-                            ),
-                            if (!widget.tv &&
-                                CastController.instance.available)
-                              controlButton(
-                                Icons.cast_rounded,
-                                'Trasmetti',
-                                _castFromPlayer,
-                              ),
-                          ],
-                        ),
-                      ],
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class OnlineSubtitlesDialog extends StatefulWidget {

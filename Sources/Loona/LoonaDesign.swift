@@ -377,7 +377,7 @@ struct LoonaPreferences: View {
     @AppStorage("seriesThemeVolume") private var themeVolume = 0.6
     private var selection: Binding<NavigationLayout> {
         Binding(get: { NavigationLayout(rawValue: layoutRaw) ?? .top },
-                set: { layoutRaw = $0.rawValue; hasChosen = true })
+                set: { layoutRaw = $0.rawValue; hasChosen = true; SharedSettings.shared.publish() })
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
@@ -400,11 +400,13 @@ struct LoonaPreferences: View {
                 Divider()
                 Text("Temi delle serie").font(.system(size: 24, weight: .bold)).foregroundStyle(LoonaStyle.text)
                 Toggle("Riproduci il tema nel dettaglio della serie", isOn: $themeEnabled)
+                    .onChange(of: themeEnabled) { _ in SharedSettings.shared.publish() }
                 Text("Il tema viene riprodotto quando è disponibile sul server Emby.")
                     .foregroundStyle(LoonaStyle.muted)
                 HStack {
                     Image(systemName: "speaker.wave.1")
                     Slider(value: $themeVolume, in: 0...1) { Text("Volume tema") }
+                        .onChange(of: themeVolume) { _ in SharedSettings.shared.publish() }
                     Image(systemName: "speaker.wave.3")
                     Text("\(Int(themeVolume * 100))%").monospacedDigit().frame(minWidth: 44, alignment: .trailing)
                 }.disabled(!themeEnabled)
