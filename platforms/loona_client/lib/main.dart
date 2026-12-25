@@ -5247,25 +5247,20 @@ class PlaybackPage extends StatefulWidget {
 }
 
 class _PlaybackPageState extends State<PlaybackPage> {
-  late final Player player = Player(
-    configuration: const PlayerConfiguration(
-      title: 'Loona',
-      bufferSize: 32 * 1024 * 1024,
-    ),
-  );
-  // On Android, mediacodec with the GPU output avoids the slow copy path
-  // used by auto-safe, which causes frame drops on TV devices.
-  late final VideoController video = VideoController(
-    player,
-    configuration: VideoControllerConfiguration(
-      vo: Platform.isAndroid ? 'gpu' : null,
-      hwdec: Platform.isAndroid ? 'mediacodec' : 'auto-safe',
-      enableHardwareAcceleration: true,
-    ),
-  );
+  late Player player;
+  late VideoController video;
+  // Android starts with the fast hardware path used on TV devices. If the
+  // device cannot open it, Loona retries with the direct TV output and
+  // finally with software decoding.
+  String videoMode = 'fast';
+  int videoGeneration = 0;
+  bool started = false;
+  String nativeError = '';
+  Timer? startWatchdog;
   StreamSubscription<String>? errors;
   StreamSubscription<Duration>? positions;
   StreamSubscription<bool>? buffering;
+  StreamSubscription<bool>? playingSub;
   Timer? bufferingTimer;
   final FocusNode playFocus = FocusNode(debugLabel: 'Play');
   final FocusNode rootFocus = FocusNode(debugLabel: 'Player');
@@ -5414,18 +5409,56 @@ class _PlaybackPageState extends State<PlaybackPage> {
       ]);
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     }
-    errors = player.stream.error.listen((_) => recover());
+    createPlayer('fast');
+    bindPlayer();
+    start();
+  }
+
+  void createPlayer(String mode) {
+    videoMode = mode;
+    final next = Player(
+      configuration: const PlayerConfiguration(
+        title: 'Loona',
+        bufferSize: 32 * 1024 * 1024,
+      ),
+    );
+    final embed = Platform.isAndroid && mode == 'embed';
+    final software = Platform.isAndroid && mode == 'software';
+    player = next;
+    // On Android, mediacodec with the GPU output avoids the slow copy path
+    // used by auto-safe, which causes frame drops on TV devices.
+    video = VideoController(
+      next,
+      configuration: VideoControllerConfiguration(
+        vo: Platform.isAndroid ? (embed ? 'mediacodec_embed' : 'gpu') : null,
+        hwdec: Platform.isAndroid
+            ? (software ? 'no' : 'mediacodec')
+            : 'auto-safe',
+        enableHardwareAcceleration: !software,
+        androidAttachSurfaceAfterVideoParameters: embed ? false : null,
+      ),
+    );
+    videoGeneration++;
+  }
+
+  void bindPlayer() {
+    errors?.cancel();
+    playingSub?.cancel();
+    durations?.cancel();
+    positions?.cancel();
+    buffering?.cancel();
+    errors = player.stream.error.listen((message) {
+      nativeError = message;
+      recover();
+    });
+    playingSub = player.stream.playing.listen((playing) {
+      if (playing) started = true;
+    });
     buffering = player.stream.buffering.listen((waiting) {
       bufferingTimer?.cancel();
       if (waiting) {
         bufferingTimer = Timer(const Duration(seconds: 15), () {
-          if (mounted &&
-              player.state.buffering &&
-              !retried &&
-              plan != null &&
-              plan?.method != 'Transcode') {
-            recover();
-          }
+          if (mounted && player.state.buffering) recover();
         });
       }
     });
@@ -5435,12 +5468,66 @@ class _PlaybackPageState extends State<PlaybackPage> {
     positions = player.stream.position.listen((p) {
       position = p;
       playhead.value = p;
+      if (p > Duration.zero) started = true;
       if (p.inSeconds - lastReport >= 10) {
         lastReport = p.inSeconds;
         report('Sessions/Playing/Progress');
       }
     });
-    start();
+  }
+
+  Future<void> configureNative() async {
+    final native = player.platform;
+    if (native is NativePlayer) {
+      for (final (property, value) in [
+        ('sub-delay', (subtitleDelay / 1000).toString()),
+        ('audio-channels', 'auto'),
+        ('cache', 'yes'),
+        ('cache-secs', '20'),
+        ('video-sync', 'audio'),
+        ('framedrop', 'vo'),
+      ]) {
+        try {
+          await native.setProperty(property, value);
+        } catch (_) {
+          // Some playback backends do not support every option.
+        }
+      }
+    }
+  }
+
+  // A stalled open (no error, no picture) must not leave a black screen.
+  void watchStart() {
+    startWatchdog?.cancel();
+    started = false;
+    startWatchdog = Timer(const Duration(seconds: 12), () {
+      if (!mounted || started || player.state.playing) return;
+      recover();
+    });
+  }
+
+  Future<void> openMedia(Uri url, Duration at, {bool play = true}) async {
+    started = false;
+    await player.open(
+      Media(url.toString(), httpHeaders: widget.emby.headers, start: at),
+      play: play,
+    );
+  }
+
+  Future<void> replacePlayer(String mode) async {
+    startWatchdog?.cancel();
+    bufferingTimer?.cancel();
+    errors?.cancel();
+    playingSub?.cancel();
+    durations?.cancel();
+    positions?.cancel();
+    buffering?.cancel();
+    final old = player;
+    createPlayer(mode);
+    bindPlayer();
+    if (mounted) setState(() {});
+    await configureNative();
+    unawaited(old.dispose());
   }
 
   Future<PlaybackPlan> openPlan({
@@ -5477,23 +5564,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
       if (mounted) {
         setState(() => subtitleAppearance = SubtitleAppearance.load(prefs));
       }
-      final native = player.platform;
-      if (native is NativePlayer) {
-        for (final (property, value) in [
-          ('sub-delay', (subtitleDelay / 1000).toString()),
-          ('audio-channels', 'auto'),
-          ('cache', 'yes'),
-          ('cache-secs', '20'),
-          ('video-sync', 'audio'),
-          ('framedrop', 'vo'),
-        ]) {
-          try {
-            await native.setProperty(property, value);
-          } catch (_) {
-            // Some playback backends do not support every option.
-          }
-        }
-      }
+      await configureNative();
       final preferredAudio = prefs.getString('preferredAudioLanguage') ?? '';
       final preferredSubtitle =
           prefs.getString('preferredSubtitleLanguage') ?? '';
@@ -5554,13 +5625,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
       if (!mounted) return;
       position = Duration(seconds: widget.item.resume.floor());
       playhead.value = position;
-      await player.open(
-        Media(
-          plan!.url.toString(),
-          httpHeaders: widget.emby.headers,
-          start: position,
-        ),
-      );
+      await openMedia(plan!.url, position);
+      watchStart();
       if (!chooseAudio && !hasSavedAudioTrack && preferredAudio.isNotEmpty) {
         final nativeAudio = player.state.tracks.audio
             .where(
@@ -5586,7 +5652,13 @@ class _PlaybackPageState extends State<PlaybackPage> {
       report('Sessions/Playing');
       reveal(focusPlay: true);
     } catch (e) {
-      if (mounted) setState(() => error = e.toString());
+      if (!mounted) return;
+      if (plan == null) {
+        setState(() => error = e.toString());
+      } else {
+        nativeError = e.toString();
+        recover();
+      }
     }
   }
 
@@ -5605,31 +5677,56 @@ class _PlaybackPageState extends State<PlaybackPage> {
 
   Future<void> recover() async {
     if (!mounted || recovering) return;
-    if (retried || plan?.method == 'Transcode') {
-      final message = plan != null
-          ? await playbackFailureMessage(plan!.url)
-          : 'Riproduzione non riuscita. Verifica il server e il formato.';
-      if (mounted) setState(() => error = message);
-      return;
-    }
-    retried = true;
     recovering = true;
     try {
-      final next = await openPlan(
-        audioIndex: selectedServerAudio,
-        subtitleIndex: selectedServerSubtitle,
-        sourceId: plan?.sourceId,
-        forceTranscode: true,
-      );
-      if (!mounted) return;
-      plan = next;
-      await player.open(
-        Media(
-          next.url.toString(),
-          httpHeaders: widget.emby.headers,
-          start: position,
-        ),
-      );
+      final current = plan;
+      if (current == null) {
+        if (mounted) {
+          setState(
+            () => error =
+                'Riproduzione non riuscita. Verifica il server e il formato.',
+          );
+        }
+        return;
+      }
+      if (!retried && current.method != 'Transcode') {
+        retried = true;
+        try {
+          final at = player.state.position > Duration.zero
+              ? player.state.position
+              : position;
+          final next = await openPlan(
+            audioIndex: selectedServerAudio,
+            subtitleIndex: selectedServerSubtitle,
+            sourceId: current.sourceId,
+            forceTranscode: true,
+          );
+          if (!mounted) return;
+          plan = next;
+          await openMedia(next.url, at);
+          watchStart();
+          return;
+        } catch (_) {
+          // Try the other player modes below.
+        }
+      }
+      if (Platform.isAndroid && videoMode != 'software') {
+        final at = player.state.position > Duration.zero
+            ? player.state.position
+            : position;
+        await replacePlayer(videoMode == 'fast' ? 'embed' : 'software');
+        await openMedia(plan!.url, at);
+        watchStart();
+        return;
+      }
+      final message = await playbackFailureMessage(current.url);
+      if (mounted) {
+        setState(
+          () => error = nativeError.isEmpty
+              ? message
+              : '$message\n($nativeError)',
+        );
+      }
     } catch (e) {
       if (mounted) setState(() => error = e.toString());
     } finally {
@@ -5811,7 +5908,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
     playhead.dispose();
     length.dispose();
     hideTimer?.cancel();
+    startWatchdog?.cancel();
     bufferingTimer?.cancel();
+    playingSub?.cancel();
     buffering?.cancel();
     playFocus.dispose();
     rootFocus.dispose();
@@ -6394,6 +6493,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
           fit: StackFit.expand,
           children: [
             Video(
+              key: ValueKey(videoGeneration),
               controller: video,
               controls: NoVideoControls,
               fit: BoxFit.contain,

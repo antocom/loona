@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 
-const loonaVersion = '0.8.2';
+const loonaVersion = '0.8.3';
 const loonaApkAsset = 'Loona-Android-FireTV.apk';
 const loonaPhoneAsset = 'Loona-Android-Phone.apk';
 const loonaBraviaAsset = 'Loona-Android-Bravia.apk';
