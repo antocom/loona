@@ -93,10 +93,24 @@ jobs:
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           APKSIGNER=$(ls -d "$SDK"/build-tools/*/apksigner | sort -V | tail -1)
           "$APKSIGNER" verify --print-certs build/app/outputs/flutter-apk/app-release.apk
-      - name: Name Android phone and TV packages
+      - name: Name Android phone and Fire TV packages
         run: |
           cp build/app/outputs/flutter-apk/app-release.apk Loona-Android-FireTV.apk
           cp build/app/outputs/flutter-apk/app-release.apk Loona-Android-Phone.apk
+      - name: Build Sony Bravia package
+        run: flutter build apk --release --no-pub --target-platform android-arm,android-arm64
+        env:
+          LOONA_KEYSTORE_PATH: ${{ runner.temp }}/loona-release.jks
+          LOONA_KEYSTORE_PASSWORD: ${{ secrets.LOONA_KEYSTORE_PASSWORD }}
+          LOONA_KEY_ALIAS: ${{ secrets.LOONA_KEY_ALIAS }}
+          LOONA_KEY_PASSWORD: ${{ secrets.LOONA_KEY_PASSWORD }}
+      - name: Verify Bravia APK signature
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER=$(ls -d "$SDK"/build-tools/*/apksigner | sort -V | tail -1)
+          "$APKSIGNER" verify --print-certs build/app/outputs/flutter-apk/app-release.apk
+      - name: Name Sony Bravia package
+        run: cp build/app/outputs/flutter-apk/app-release.apk Loona-Android-Bravia.apk
       - uses: actions/upload-artifact@v4
         with:
           name: Loona-Android-FireTV
@@ -166,5 +180,5 @@ jobs:
             TAG="v$VERSION"
           fi
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" dist/Loona-macOS.zip dist/Loona-Windows-x64.zip dist/Loona-Android-FireTV.apk dist/Loona-Android-Phone.apk dist/Loona-iOS.ipa --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+            gh release create "$TAG" dist/Loona-macOS.zip dist/Loona-Windows-x64.zip dist/Loona-Android-FireTV.apk dist/Loona-Android-Phone.apk dist/Loona-Android-Bravia.apk dist/Loona-iOS.ipa --target "$GITHUB_SHA" --title "$TAG" --generate-notes
           fi

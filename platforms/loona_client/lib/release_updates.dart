@@ -1,9 +1,10 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 
-const loonaVersion = '0.8.1';
+const loonaVersion = '0.8.2';
 const loonaApkAsset = 'Loona-Android-FireTV.apk';
 const loonaPhoneAsset = 'Loona-Android-Phone.apk';
+const loonaBraviaAsset = 'Loona-Android-Bravia.apk';
 const loonaWindowsAsset = 'Loona-Windows-x64.zip';
 
 bool isNewerLoonaVersion(String candidate, String current) {
@@ -43,6 +44,8 @@ class LoonaRelease {
   String get version => tag.startsWith('v') ? tag.substring(1) : tag;
   Uri get page => Uri.https('github.com', '/antocom/loona/releases/tag/$tag');
   Uri? get androidApk => assets[loonaApkAsset];
+  Uri? get androidBraviaApk =>
+      assets[loonaBraviaAsset] ?? assets[loonaApkAsset];
   Uri? get androidPhoneApk => assets[loonaPhoneAsset] ?? assets[loonaApkAsset];
   Uri? get windowsZip => assets[loonaWindowsAsset];
 }

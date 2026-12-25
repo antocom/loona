@@ -18,7 +18,9 @@ flutter build apk --release
 
 Su Windows eseguire `flutter build windows --release`.
 L’APK universale può essere installato anche sui dispositivi TV compatibili
-con Android 7 o successivo. Il pacchetto di test usa la firma di debug
+con Android 7 o successivo, inclusi i Sony Bravia con Android TV 7.0 o
+Google TV. Il workflow crea anche `Loona-Android-Bravia.apk` con le sole
+architetture ARM a 32 e 64 bit per i televisori Bravia. Il pacchetto di test usa la firma di debug
 predefinita. Per una distribuzione stabile serve una firma di rilascio coerente.
 
 Il lettore usa media_kit. Preferisce la riproduzione diretta, tenta la

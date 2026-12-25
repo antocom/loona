@@ -21,7 +21,7 @@ final class EmbyService {
 
     private func request(_ url: URL, body: [String: Any]? = nil) throws -> URLRequest {
         var req = URLRequest(url: url)
-        req.setValue("Emby Client=\"Loona\", Device=\"Mac\", DeviceId=\"\(deviceID)\", Version=\"0.8.1\"", forHTTPHeaderField: "X-Emby-Authorization")
+        req.setValue("Emby Client=\"Loona\", Device=\"Mac\", DeviceId=\"\(deviceID)\", Version=\"0.8.2\"", forHTTPHeaderField: "X-Emby-Authorization")
         if !token.isEmpty { req.setValue(token, forHTTPHeaderField: "X-Emby-Token") }
         if let body {
             req.httpMethod = "POST"

@@ -270,7 +270,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
           child: SingleChildScrollView(
             child: Text(
               'Questa versione ha una firma diversa da quella installata, quindi Android non la può sostituire da solo.\n\n'
-              'Su Fire TV disinstalla Loona, poi installa di nuovo $loonaApkAsset con Downloader usando questo link:\n\n'
+              'Su Fire TV o Sony Bravia disinstalla Loona, poi installa di nuovo $loonaApkAsset con Downloader usando questo link:\n\n'
               '$apkUrl\n\n'
               'Da questa versione in poi gli aggiornamenti interni funzionano.',
             ),
@@ -328,7 +328,9 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                 child: const Text('Più tardi'),
               ),
               if ((defaultTargetPlatform == TargetPlatform.android &&
-                      release.androidApk != null) ||
+                      (tv
+                          ? release.androidBraviaApk != null
+                          : release.androidPhoneApk != null)) ||
                   (defaultTargetPlatform == TargetPlatform.windows &&
                       release.windowsZip != null))
                 FilledButton(
@@ -388,7 +390,9 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   }
 
   Future<void> installUpdate(LoonaRelease release) async {
-    final androidAsset = tv ? release.androidApk : release.androidPhoneApk;
+    final androidAsset = tv
+        ? release.androidBraviaApk
+        : release.androidPhoneApk;
     final androidUrl = defaultTargetPlatform == TargetPlatform.android
         ? androidAsset
         : null;

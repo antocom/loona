@@ -1,9 +1,9 @@
 # Loona
 
 Loona dispone del client macOS in Swift e di un client Flutter condiviso per
-Windows, Android, Android TV, Fire TV e iPad/iOS. I pacchetti vengono prodotti dal workflow
+Windows, Android, Android TV, Fire TV, Sony Bravia e iPad/iOS. I pacchetti vengono prodotti dal workflow
 **Loona builds** su GitHub Actions. Le release su `main` includono il pacchetto
-macOS universale, lo ZIP Windows x64, l’APK Android universale e l’IPA iOS senza firma.
+macOS universale, lo ZIP Windows x64, l’APK Android universale, l’APK per Sony Bravia e l’IPA iOS senza firma.
 
 ## Windows e Android / TV
 
@@ -14,6 +14,13 @@ del progetto si possono eseguire `flutter pub get`, `flutter test`,
 per Android. L’APK comprende le architetture ARM a 32 e 64 bit e x64 e supporta
 telecomando e avvio dalla schermata TV. Richiede Android 7.0 o successivo.
 I dispositivi Fire TV con versioni precedenti non sono compatibili.
+
+Per Sony Bravia viene prodotto anche `Loona-Android-Bravia.apk`. Usa solo le
+architetture ARM a 32 e 64 bit, pesa meno ed è pensato per Android TV e Google
+TV dei televisori Bravia. Si installa con Downloader, da una chiavetta USB o con
+ADB, dopo aver consentito l’installazione da Unknown sources (Sorgenti
+sconosciute) nelle impostazioni del televisore. Richiede Android TV 7.0 o
+successivo, come i modelli Bravia dal 2016 e quelli più vecchi aggiornati.
 
 Il client condiviso include connessione Emby, navigazione per film e serie,
 dettagli, cast, suggerimenti esterni, filmografie e lettore integrato. La
@@ -73,6 +80,8 @@ Il workflow `Loona builds` esegue i test e genera i pacchetti a ogni push su
 `main` o `master`, pull request o avvio manuale da **Actions**. I pacchetti sono
 disponibili negli artefatti dell’esecuzione. Su `main` e sui tag `v*` il workflow
 crea anche una release, se la versione non esiste ancora.
+
+Il pacchetto Android per Bravia contiene solo arm64-v8a e armeabi-v7a, le architetture di tutti i televisori Sony Bravia, e viene usato anche dall’aggiornamento interno sui dispositivi TV.
 
 Il pacchetto è universale per Mac Intel e Apple Silicon e firmato ad hoc. Per distribuire pubblicamente l’app con avvio senza avvisi di Gatekeeper occorrono firma Developer ID e notarizzazione Apple, attualmente non configurate.
 
