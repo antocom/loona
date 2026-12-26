@@ -5282,7 +5282,11 @@ class _PlaybackPageState extends State<PlaybackPage> {
   int lastReport = -10;
   PlayerQuality quality = playerQualities.first;
   bool retried = false, recovering = false, controls = true;
+  bool isPlaying = false;
   bool passthrough = false;
+  Offset? doubleTapPosition;
+  String seekHint = '';
+  Timer? seekHintTimer;
   int subtitleDelay = 0;
   SubtitleAppearance subtitleAppearance = const SubtitleAppearance();
   Timer? hideTimer;
@@ -5451,8 +5455,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
       nativeError = message;
       recover();
     });
+    isPlaying = player.state.playing;
     playingSub = player.stream.playing.listen((playing) {
       if (playing) started = true;
+      if (mounted && playing != isPlaying) {
+        setState(() => isPlaying = playing);
+      }
     });
     buffering = player.stream.buffering.listen((waiting) {
       bufferingTimer?.cancel();
@@ -5880,6 +5888,26 @@ class _PlaybackPageState extends State<PlaybackPage> {
     reveal();
   }
 
+  void togglePlay() {
+    final next = !isPlaying;
+    setState(() => isPlaying = next);
+    player.playOrPause();
+  }
+
+  void skipBy(int seconds) {
+    if (length.value <= Duration.zero) return;
+    final base = player.state.position > Duration.zero
+        ? player.state.position
+        : position;
+    seekTo(base + Duration(seconds: seconds));
+    if (!mounted) return;
+    seekHintTimer?.cancel();
+    setState(() => seekHint = seconds > 0 ? '+$seconds s' : '$seconds s');
+    seekHintTimer = Timer(const Duration(milliseconds: 700), () {
+      if (mounted) setState(() => seekHint = '');
+    });
+  }
+
   void report(String endpoint) {
     final current = plan;
     if (current == null) return;
@@ -5908,6 +5936,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     playhead.dispose();
     length.dispose();
     hideTimer?.cancel();
+    seekHintTimer?.cancel();
     startWatchdog?.cancel();
     bufferingTimer?.cancel();
     playingSub?.cancel();
@@ -6513,8 +6542,47 @@ class _PlaybackPageState extends State<PlaybackPage> {
                     reveal();
                   }
                 },
+                onDoubleTapDown: widget.tv
+                    ? null
+                    : (details) => doubleTapPosition = details.localPosition,
+                onDoubleTap: widget.tv
+                    ? null
+                    : () {
+                        final width = MediaQuery.sizeOf(context).width;
+                        final x = doubleTapPosition?.dx ?? width / 2;
+                        if (x < width * 0.3) {
+                          skipBy(-10);
+                        } else if (x > width * 0.7) {
+                          skipBy(10);
+                        } else {
+                          togglePlay();
+                        }
+                      },
               ),
             ),
+            if (seekHint.isNotEmpty)
+              IgnorePointer(
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black54,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Text(
+                      seekHint,
+                      style: const TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             if (controls || error.isNotEmpty)
               SafeArea(
                 child: Column(
@@ -6550,6 +6618,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
                           const SizedBox(width: 6),
                           Expanded(
                             child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
                                 if (logo != null)
                                   Flexible(
@@ -6784,20 +6853,14 @@ class _PlaybackPageState extends State<PlaybackPage> {
                                       focusNode: rewindFocus,
                                     ),
                                     const SizedBox(width: 6),
-                                    StreamBuilder<bool>(
-                                      stream: player.stream.playing,
-                                      initialData: false,
-                                      builder: (_, state) => controlButton(
-                                        state.data == true
-                                            ? Icons.pause_rounded
-                                            : Icons.play_arrow_rounded,
-                                        state.data == true
-                                            ? 'Pausa'
-                                            : 'Riproduci',
-                                        player.playOrPause,
-                                        focusNode: playFocus,
-                                        primary: true,
-                                      ),
+                                    controlButton(
+                                      isPlaying
+                                          ? Icons.pause_rounded
+                                          : Icons.play_arrow_rounded,
+                                      isPlaying ? 'Pausa' : 'Riproduci',
+                                      togglePlay,
+                                      focusNode: playFocus,
+                                      primary: true,
                                     ),
                                     const SizedBox(width: 6),
                                     controlButton(
