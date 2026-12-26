@@ -195,9 +195,16 @@ enum DialogueBoostAudio {
                 prepare: dialogueBoostTapPrepare,
                 unprepare: dialogueBoostTapUnprepare,
                 process: dialogueBoostTapProcess)
+            #if compiler(>=6.2)
             var tap: MTAudioProcessingTap?
             let status = MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks,
                                                     kMTAudioProcessingTapCreationFlag_PostEffects, &tap)
+            #else
+            var unmanagedTap: Unmanaged<MTAudioProcessingTap>?
+            let status = MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks,
+                                                    kMTAudioProcessingTapCreationFlag_PostEffects, &unmanagedTap)
+            let tap = unmanagedTap?.takeRetainedValue()
+            #endif
             guard status == noErr, let tap else {
                 Unmanaged<DialogueBoostTapStorage>.fromOpaque(storage).release()
                 continue
