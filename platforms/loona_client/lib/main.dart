@@ -18,6 +18,7 @@ import 'subtitle_timing.dart';
 import 'subtitle_appearance.dart';
 import 'smart_playback.dart';
 import 'shared_settings.dart';
+import 'handoff.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 const ink = Color(0xff0b0d16);
@@ -215,6 +216,10 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   Uri? pendingApkUrl;
   Uri? pendingPageUrl;
   bool checkingUpdates = false;
+  HandoffState? handoff;
+  String handoffDeviceIdValue = '';
+  int? dismissedHandoff;
+  Timer? handoffTimer;
   @override
   void initState() {
     super.initState();
@@ -225,6 +230,10 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       const Duration(hours: 6),
       (_) => checkUpdates(),
     );
+    handoffTimer = Timer.periodic(
+      const Duration(seconds: 20),
+      (_) => pollHandoff(),
+    );
   }
 
   @override
@@ -232,6 +241,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       checkUpdates();
       retryPendingInstall();
+      unawaited(pollHandoff());
       if (connected && items.isEmpty && !busy) refreshLibrary();
     }
   }
@@ -621,6 +631,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       }
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     }
+    handoffDeviceIdValue = await handoffDeviceId();
     await restoreSession();
   }
 
@@ -636,6 +647,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
           restoring = false;
         });
         await refreshLibrary();
+        unawaited(pollHandoff());
         return;
       }
     } catch (_) {
@@ -711,6 +723,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     updateTimer?.cancel();
+    handoffTimer?.cancel();
     address.dispose();
     username.dispose();
     password.dispose();
@@ -762,6 +775,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         });
       }
       await refreshLibrary();
+      unawaited(pollHandoff());
     } catch (e) {
       if (!connected) {
         SharedSettings.detach();
@@ -816,6 +830,160 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
           a.dateCreated ?? DateTime(0),
         ),
       );
+
+  Future<void> pollHandoff() async {
+    if (!connected || emby.base == null || emby.token.isEmpty) return;
+    try {
+      final data = await emby.get(handoffPath, {
+        'userId': emby.userId,
+        'client': 'Loona',
+      });
+      final prefs = <String, String>{};
+      final raw = data['CustomPrefs'];
+      if (raw is Map) {
+        for (final entry in raw.entries) {
+          final value = '${entry.value ?? ''}';
+          if (value.isNotEmpty) prefs['${entry.key}'] = value;
+        }
+      }
+      if (handoffDeviceIdValue.isEmpty) {
+        handoffDeviceIdValue = await handoffDeviceId();
+      }
+      final state = HandoffState.fromPrefs(prefs);
+      final active =
+          state != null &&
+                  state.activeFor(
+                    currentDeviceId: handoffDeviceIdValue,
+                    now: DateTime.now(),
+                  ) &&
+                  !state.isFinished()
+              ? state
+              : null;
+      if (!mounted) return;
+      final current = handoff;
+      if (active?.itemId != current?.itemId ||
+          active?.updatedAt != current?.updatedAt ||
+          active?.position != current?.position ||
+          active?.playing != current?.playing) {
+        setState(() => handoff = active);
+      }
+    } catch (_) {
+      // Handoff is best effort and never blocks the library.
+    }
+  }
+
+  Future<void> resumeHandoff(HandoffState state) async {
+    try {
+      final raw = await emby.get('Users/${emby.userId}/Items/${state.itemId}');
+      final item = LoonaItem.emby(object(raw));
+      if (!mounted) return;
+      setState(() {
+        handoff = null;
+        dismissedHandoff = state.updatedAt.millisecondsSinceEpoch;
+      });
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => PlaybackPage(
+            item: item,
+            emby: emby,
+            tv: tv,
+            startAt: state.position,
+          ),
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Titolo non disponibile sulla tua libreria.'),
+          ),
+        );
+      }
+    }
+  }
+
+  Widget handoffBanner(HandoffState state) {
+    final stamp = state.updatedAt.millisecondsSinceEpoch;
+    final label = [
+      state.title,
+      if (state.subtitle.isNotEmpty) state.subtitle,
+    ].where((part) => part.isNotEmpty).join(' · ');
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 10, 16, 2),
+      padding: const EdgeInsets.fromLTRB(16, 12, 12, 10),
+      decoration: BoxDecoration(
+        color: panel,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: accent.withValues(alpha: .35)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(
+                state.playing
+                    ? Icons.cast_connected_rounded
+                    : Icons.devices_rounded,
+                color: accent,
+                size: 22,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      state.playing
+                          ? 'In riproduzione su ${state.deviceName}'
+                          : 'In pausa su ${state.deviceName}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: textMuted,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${handoffClock(state.position)}'
+                      '${state.duration > 0 ? ' / ${handoffClock(state.duration)}' : ''}',
+                      style: const TextStyle(fontSize: 12, color: textMuted),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              TextButton(
+                onPressed: () => setState(() => dismissedHandoff = stamp),
+                child: const Text('Chiudi'),
+              ),
+              const SizedBox(width: 6),
+              FilledButton(
+                onPressed: () => unawaited(resumeHandoff(state)),
+                child: const Text('Riprendi qui'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 
   Future<void> openLink() async {
     final input = await showDialog<String>(
@@ -1908,6 +2076,10 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                     ],
                   ),
                 ),
+              if (section == 'Home' &&
+                  handoff != null &&
+                  dismissedHandoff != handoff!.updatedAt.millisecondsSinceEpoch)
+                handoffBanner(handoff!),
               Expanded(
                 child: AnimatedSwitcher(
                   duration: const Duration(milliseconds: 180),
@@ -2002,6 +2174,21 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                             ),
                           ],
                         ),
+                      ),
+                    ),
+                  ),
+                if (section == 'Home' &&
+                    handoff != null &&
+                    dismissedHandoff !=
+                        handoff!.updatedAt.millisecondsSinceEpoch)
+                  Positioned(
+                    top: topPad + 68,
+                    left: 24,
+                    right: 24,
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 720),
+                        child: handoffBanner(handoff!),
                       ),
                     ),
                   ),
@@ -5307,11 +5494,13 @@ class PlaybackPage extends StatefulWidget {
   final LoonaItem item;
   final EmbyClient emby;
   final bool tv;
+  final double? startAt;
   const PlaybackPage({
     super.key,
     required this.item,
     required this.emby,
     this.tv = false,
+    this.startAt,
   });
   @override
   State<PlaybackPage> createState() => _PlaybackPageState();
@@ -5366,6 +5555,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
   final Set<int> skippedChapters = {};
   final FocusNode experienceFocus = FocusNode(debugLabel: 'Experience');
   SubtitleAppearance subtitleAppearance = const SubtitleAppearance();
+  String handoffDeviceIdValue = '';
+  bool handoffEnabled = true;
+  int lastHandoffSecond = -100;
+  Timer? handoffTimer;
   Timer? hideTimer;
   String error = '';
   static const timeStyle = TextStyle(
@@ -5575,6 +5768,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
       if (playing) started = true;
       if (mounted && playing != isPlaying) {
         setState(() => isPlaying = playing);
+        unawaited(_publishHandoff(playing: playing));
       }
     });
     buffering = player.stream.buffering.listen((waiting) {
@@ -5593,6 +5787,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
       playhead.value = p;
       if (p > Duration.zero) started = true;
       maybeAutoSkip(p);
+      if (p > Duration.zero &&
+          (p.inSeconds - lastHandoffSecond >= 15 ||
+              p.inSeconds < lastHandoffSecond)) {
+        lastHandoffSecond = p.inSeconds;
+        unawaited(_publishHandoff());
+      }
       if (p.inSeconds - lastReport >= 10) {
         lastReport = p.inSeconds;
         report('Sessions/Playing/Progress');
@@ -5687,6 +5887,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
         orElse: () => playerQualities.first,
       );
       subtitleDelay = clampSubtitleDelay(prefs.getInt('subtitleDelayMs') ?? 0);
+      handoffEnabled = prefs.getBool('handoffEnabled') ?? true;
+      handoffDeviceIdValue = await handoffDeviceId();
       if (mounted) {
         setState(() => subtitleAppearance = SubtitleAppearance.load(prefs));
       }
@@ -5785,7 +5987,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
       }
       if (!mounted) return;
       var resumeAt = widget.item.resume.floor();
-      if (widget.item.resume > 20 && !widget.item.external) {
+      if (widget.startAt != null && widget.startAt! > 0) {
+        resumeAt = widget.startAt!.floor();
+      } else if (widget.item.resume > 20 && !widget.item.external) {
         final target = await _resumeTargetFor(widget.item.resume, plan!);
         resumeAt = target.seconds.floor();
         if (target.fromCue) {
@@ -5976,6 +6180,80 @@ class _PlaybackPageState extends State<PlaybackPage> {
     await prefs.setBool('autoSkipChapters', value);
   }
 
+  Future<void> toggleHandoff(bool value) async {
+    setState(() => handoffEnabled = value);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('handoffEnabled', value);
+    if (value) unawaited(_publishHandoff());
+  }
+
+  String get handoffSubtitleLabel {
+    final item = widget.item;
+    if (item.type != 'Episode') return item.year > 0 ? '${item.year}' : '';
+    final series = text(item.raw['SeriesName']);
+    final season = item.raw['ParentIndexNumber'];
+    final episode = item.raw['IndexNumber'];
+    final code = [
+      if (season is num)
+        'S${season.toInt().toString().padLeft(2, '0')}',
+      if (episode is num) 'E${episode.toInt().toString().padLeft(2, '0')}',
+    ].join(' ');
+    return [series, code].where((part) => part.isNotEmpty).join(' · ');
+  }
+
+  Future<void> _publishHandoff({bool? playing, Duration? at}) async {
+    final current = plan;
+    if (!handoffEnabled ||
+        widget.item.external ||
+        widget.item.id.isEmpty ||
+        current == null ||
+        current.method == 'Link' ||
+        widget.emby.base == null ||
+        widget.emby.token.isEmpty) {
+      return;
+    }
+    if (handoffDeviceIdValue.isEmpty) {
+      handoffDeviceIdValue = await handoffDeviceId();
+    }
+    final seconds = (at ?? position).inMilliseconds / 1000;
+    if (seconds <= 0) return;
+    final total = length.value > Duration.zero
+        ? length.value.inMilliseconds / 1000
+        : widget.item.duration;
+    final state = HandoffState(
+      itemId: widget.item.id,
+      title: widget.item.title,
+      subtitle: handoffSubtitleLabel,
+      position: seconds,
+      duration: total,
+      deviceId: handoffDeviceIdValue,
+      deviceName: handoffDeviceName(tv: widget.tv),
+      updatedAt: DateTime.now(),
+      playing: playing ?? isPlaying,
+    );
+    try {
+      await widget.emby.post(
+        handoffPath,
+        {
+          'Id': handoffPreferenceId,
+          'UserId': widget.emby.userId,
+          'Client': 'Loona',
+          'CustomPrefs': state.toPrefs(),
+        },
+        {'userId': widget.emby.userId},
+      );
+    } catch (_) {
+      // Handoff is best effort.
+    }
+  }
+
+  void scheduleHandoff() {
+    handoffTimer?.cancel();
+    handoffTimer = Timer(const Duration(seconds: 2), () {
+      unawaited(_publishHandoff());
+    });
+  }
+
   String rateLabel(double value) => value == value.roundToDouble()
       ? '${value.round()}×'
       : '${value.toStringAsFixed(2).replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '')}×';
@@ -6057,6 +6335,20 @@ class _PlaybackPageState extends State<PlaybackPage> {
                         ),
                         value: autoSkip,
                         onChanged: skip,
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text(
+                          'Continua su un altro dispositivo',
+                        ),
+                        subtitle: const Text(
+                          'Salva qui il punto di riproduzione per riprenderlo da un altro Loona',
+                        ),
+                        value: handoffEnabled,
+                        onChanged: (value) {
+                          unawaited(toggleHandoff(value));
+                          refresh(() {});
+                        },
                       ),
                       const Divider(),
                       if (chapters.isNotEmpty)
@@ -6332,6 +6624,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     position = next;
     playhead.value = next;
     player.seek(next);
+    scheduleHandoff();
     reveal();
   }
 
@@ -6379,6 +6672,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
   @override
   void dispose() {
     report('Sessions/Playing/Stopped');
+    handoffTimer?.cancel();
+    unawaited(_publishHandoff(playing: false, at: position));
     errors?.cancel();
     positions?.cancel();
     durations?.cancel();

@@ -17,6 +17,12 @@ struct LoonaApp: App {
                         try? await Task.sleep(nanoseconds: 21_600_000_000_000)
                     }
                 }
+                .task {
+                    while !Task.isCancelled {
+                        await store.pollHandoff()
+                        try? await Task.sleep(nanoseconds: 20_000_000_000)
+                    }
+                }
         }
         .onChange(of: scenePhase) { phase in
             if phase == .active {
@@ -108,6 +114,7 @@ struct LibraryView: View {
     @State private var search = ""
     @FocusState private var searchFocused: Bool
     @State private var showingPlayer = false
+    @State private var dismissedHandoff: Date?
     @State private var startingPlayback = false
     @State private var playbackTask: Task<Void, Never>?
     @State private var detailRoutes: [DetailRoute] = []
@@ -636,6 +643,9 @@ struct LibraryView: View {
 
     private var homeContent: some View {
         VStack(alignment: .leading, spacing: 28) {
+            if let handoff = store.remoteHandoff, dismissedHandoff != handoff.updatedAt {
+                handoffBanner(handoff)
+            }
             if let item = featured {
                 if layout == .compact {
                     HStack(alignment: .top, spacing: 16) {
@@ -659,6 +669,45 @@ struct LibraryView: View {
 
     private func banner(_ item: MediaItem) -> some View {
         FeatureBanner(item: item, open: { open(item) }, play: { play(item) }, edgeToEdge: true)
+    }
+
+    private func handoffBanner(_ state: HandoffState) -> some View {
+        let label = [state.title, state.subtitle].filter { !$0.isEmpty }.joined(separator: " · ")
+        let when = state.duration > 0 ? "\(state.positionLabel) / \(HandoffIdentity.clock(state.duration))" : state.positionLabel
+        return HStack(spacing: 14) {
+            Image(systemName: state.playing ? "cast" : "pause.circle")
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(LoonaStyle.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(state.playing ? "In riproduzione su \(state.deviceName)" : "In pausa su \(state.deviceName)")
+                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(LoonaStyle.muted)
+                Text(label).font(.system(size: 15, weight: .bold)).foregroundStyle(LoonaStyle.text).lineLimit(1)
+                Text(when).font(.system(size: 12)).foregroundStyle(LoonaStyle.muted)
+            }
+            Spacer(minLength: 8)
+            Button("Chiudi") { dismissedHandoff = state.updatedAt }.buttonStyle(LoonaActionStyle())
+            Button("Riprendi qui") { resumeHandoff(state) }.buttonStyle(LoonaActionStyle(primary: true))
+        }
+        .padding(14)
+        .background(LoonaStyle.panel, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(LoonaStyle.accent.opacity(0.35)))
+        .padding(.horizontal, 24)
+    }
+
+    private func resumeHandoff(_ state: HandoffState) {
+        dismissedHandoff = state.updatedAt
+        store.remoteHandoff = nil
+        Task {
+            var target = store.remote.first { $0.id == state.itemID }
+            if target == nil { target = try? await store.emby.item(id: state.itemID) }
+            if var item = target {
+                item.position = Int64(state.position * 10_000_000)
+                item.watched = false
+                play(item)
+            } else {
+                store.notice = "Titolo non disponibile sulla tua libreria."
+            }
+        }
     }
 
     private var resumePanel: some View {

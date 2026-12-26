@@ -46,6 +46,9 @@ final class AppStore: ObservableObject {
     @Published private(set) var autoSkip = UserDefaults.standard.object(forKey: "autoSkipChapters") as? Bool ?? true
     @Published private(set) var chapters: [MediaChapter] = []
     @Published var skipHint: String?
+    @Published var remoteHandoff: HandoffState?
+    @Published private(set) var handoffEnabled = UserDefaults.standard.object(forKey: "handoffEnabled") as? Bool ?? true
+    private var lastHandoffPublish: Double = -100
     private var skippedChapters = Set<Int>()
     @Published private var nativeSubtitleEvents: [(time: Double, text: String)] = []
     private var subtitleOutput: SubtitleOutput?
@@ -153,6 +156,7 @@ final class AppStore: ObservableObject {
         SharedSettings.shared.attach(emby)
         connected = true
         await refresh()
+        await pollHandoff()
     }
 
     func connect(address: String, username: String, password: String) async -> Bool {
@@ -175,6 +179,7 @@ final class AppStore: ObservableObject {
             } catch {
                 notice = "Server temporaneamente non disponibile. Riprova ad aggiornare."
             }
+            await pollHandoff()
             return true
         } catch {
             emby.disconnect()
@@ -275,6 +280,8 @@ final class AppStore: ObservableObject {
         generation = current
         playbackAttempt = current
         playingItem = item
+        remoteHandoff = nil
+        lastHandoffPublish = -100
         playbackPhase = .loading
         playbackError = nil
         do {
@@ -641,6 +648,45 @@ final class AppStore: ObservableObject {
         UserDefaults.standard.set(value, forKey: "autoSkipChapters")
     }
 
+    func setHandoffEnabled(_ value: Bool) {
+        handoffEnabled = value
+        UserDefaults.standard.set(value, forKey: "handoffEnabled")
+        if value { publishHandoff() }
+    }
+
+    private func handoffSnapshot(playing: Bool, at seconds: Double) -> HandoffState? {
+        guard handoffEnabled, connected, let item = playingItem, item.isRemote,
+              !item.id.isEmpty, seconds > 0 else { return nil }
+        let total = playbackDuration > 0 ? playbackDuration : Double(item.ticks ?? 0) / 10_000_000
+        var subtitle = ""
+        if item.kind == "Episode" {
+            let season = item.parentIndex.map { String(format: "S%02d", $0) }
+            let episode = item.index.map { String(format: "E%02d", $0) }
+            subtitle = [item.seriesName, [season, episode].compactMap { $0 }.joined(separator: " ")]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        } else if let year = item.year {
+            subtitle = String(year)
+        }
+        return HandoffState(itemID: item.id, title: item.title, subtitle: subtitle,
+                            position: seconds, duration: total,
+                            deviceID: HandoffIdentity.deviceID, deviceName: HandoffIdentity.deviceName,
+                            updatedAt: Date(), playing: playing)
+    }
+
+    func publishHandoff(playing: Bool? = nil, at seconds: Double? = nil) {
+        let state = handoffSnapshot(playing: playing ?? (playbackPhase == .playing), at: seconds ?? playbackTime)
+        guard let state else { return }
+        Task { try? await emby.saveHandoff(state.prefs) }
+    }
+
+    func pollHandoff() async {
+        guard connected, !busy else { return }
+        guard let prefs = try? await emby.handoff() else { return }
+        let state = HandoffState.from(prefs: prefs)
+        let active = state.flatMap { $0.isActive(currentDeviceID: HandoffIdentity.deviceID) ? $0 : nil }
+        if remoteHandoff != active { remoteHandoff = active }
+    }
+
     func skipChapter(_ action: ChapterAction) {
         skippedChapters.insert(action.chapter.id)
         seek(to: action.target)
@@ -689,6 +735,10 @@ final class AppStore: ObservableObject {
                 save()
             }
         }
+        if playbackTime > 0 && (playbackTime - lastHandoffPublish >= 15 || playbackTime < lastHandoffPublish) {
+            lastHandoffPublish = playbackTime
+            publishHandoff()
+        }
     }
 
     private func reportProgress() {
@@ -713,6 +763,7 @@ final class AppStore: ObservableObject {
             player.playImmediately(atRate: Float(playbackRate))
         }
         reportProgress()
+        publishHandoff(playing: playbackPhase == .playing)
     }
 
     func seek(to seconds: Double) {
@@ -724,6 +775,7 @@ final class AppStore: ObservableObject {
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
                     toleranceBefore: .zero, toleranceAfter: .zero)
         reportProgress()
+        publishHandoff(playing: playbackPhase == .playing)
     }
 
     func setVolume(_ value: Double) {
@@ -767,6 +819,9 @@ final class AppStore: ObservableObject {
                 }
             }
             p.pause()
+        }
+        if playbackTime > 0, playingItem?.isRemote == true {
+            publishHandoff(playing: false, at: playbackTime)
         }
         observer = nil
         player = nil

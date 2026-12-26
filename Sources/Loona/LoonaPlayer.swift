@@ -597,6 +597,10 @@ struct PlayerScreen: View {
                    isOn: Binding(get: { store.autoSkip }, set: { store.setAutoSkip($0) }))
             Text("Se c'è una scena dopo i titoli, Loona non salta i titoli.")
                 .font(.caption2).foregroundStyle(LoonaStyle.muted)
+            Toggle("Continua su un altro dispositivo",
+                   isOn: Binding(get: { store.handoffEnabled }, set: { store.setHandoffEnabled($0) }))
+            Text("Salva qui il punto di riproduzione per riprenderlo da un altro Loona.")
+                .font(.caption2).foregroundStyle(LoonaStyle.muted)
             if !store.chapters.isEmpty {
                 Text("Capitoli").font(.caption).foregroundStyle(LoonaStyle.muted)
                 ScrollView {
@@ -632,6 +636,7 @@ struct PlayerScreen: View {
                 diagnosticRow("Velocità", rateText(store.playbackRate))
                 diagnosticRow("Schermo", store.fillScreen ? "Riempito, bande nere tagliate" : "Adattato con bande nere")
                 diagnosticRow("Stato", store.playbackPhase == .playing ? "In riproduzione" : "In pausa")
+                diagnosticRow("Handoff", store.handoffEnabled ? "Attivo" : "Spento")
             }
         }
         .padding(24)

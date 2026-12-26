@@ -475,6 +475,35 @@ final class EmbyService {
         }
     }
 
+    func handoff() async throws -> [String: String] {
+        let data = try await send(endpoint(HandoffIdentity.path, [
+            URLQueryItem(name: "userId", value: userID),
+            URLQueryItem(name: "client", value: "Loona")
+        ]))
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let prefs = object["CustomPrefs"] as? [String: String] else { return [:] }
+        return prefs.filter { !$0.value.isEmpty }
+    }
+
+    func saveHandoff(_ prefs: [String: String]) async throws {
+        let url = try endpoint(HandoffIdentity.path, [URLQueryItem(name: "userId", value: userID)])
+        let req = try request(url, body: [
+            "Id": HandoffIdentity.preferenceID,
+            "UserId": userID,
+            "Client": "Loona",
+            "CustomPrefs": prefs
+        ])
+        let (_, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw ClientError.message("Aggiornamento handoff non riuscito.")
+        }
+    }
+
+    func item(id: String) async throws -> MediaItem? {
+        let data = try await send(endpoint("Users/\(userID)/Items/\(id)"))
+        return try? JSONDecoder().decode(RemoteItem.self, from: data).item
+    }
+
     func setWatched(_ item: MediaItem, watched: Bool) async throws {
         let url = try endpoint("Users/\(userID)/PlayedItems/\(item.id)")
         if watched { _ = try await send(url, body: [:]) }
