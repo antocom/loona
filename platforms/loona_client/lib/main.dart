@@ -856,13 +856,13 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       final state = HandoffState.fromPrefs(prefs);
       final active =
           state != null &&
-                  state.activeFor(
-                    currentDeviceId: handoffDeviceIdValue,
-                    now: DateTime.now(),
-                  ) &&
-                  !state.isFinished()
-              ? state
-              : null;
+              state.activeFor(
+                currentDeviceId: handoffDeviceIdValue,
+                now: DateTime.now(),
+              ) &&
+              !state.isFinished()
+          ? state
+          : null;
       if (!mounted) return;
       final current = handoff;
       if (active?.itemId != current?.itemId ||
@@ -5494,6 +5494,53 @@ class _LoonaSeekPainter extends CustomPainter {
       old.markers != markers;
 }
 
+/// Explicit directional focus order for the TV player, so the remote moves
+/// between the controls in a predictable way instead of following the widget
+/// tree.
+class PlayerTraversalPolicy extends FocusTraversalPolicy {
+  final Map<FocusNode, Map<TraversalDirection, FocusNode?>> moves;
+  const PlayerTraversalPolicy(this.moves);
+
+  @override
+  FocusNode? findFirstFocusInDirection(
+    FocusNode currentNode,
+    TraversalDirection direction,
+  ) {
+    final map = moves[currentNode];
+    if (map != null && map.containsKey(direction)) return map[direction];
+    return null;
+  }
+
+  @override
+  bool inDirection(FocusNode currentNode, TraversalDirection direction) {
+    final map = moves[currentNode];
+    if (map != null && map.containsKey(direction)) {
+      final target = map[direction];
+      if (target == null) return true;
+      if (target.canRequestFocus && target.context != null) {
+        target.requestFocus();
+      }
+      return true;
+    }
+    final first = moves.values
+        .expand((entry) => entry.values)
+        .whereType<FocusNode>()
+        .where((node) => node.canRequestFocus && node.context != null)
+        .firstOrNull;
+    if (first != null) {
+      first.requestFocus();
+      return true;
+    }
+    return false;
+  }
+
+  @override
+  Iterable<FocusNode> sortDescendants(
+    Iterable<FocusNode> descendants,
+    FocusNode currentNode,
+  ) => descendants;
+}
+
 class PlaybackPage extends StatefulWidget {
   final LoonaItem item;
   final EmbyClient emby;
@@ -5536,6 +5583,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   final FocusNode audioFocus = FocusNode(debugLabel: 'AudioTrack');
   final FocusNode subtitleFocus = FocusNode(debugLabel: 'Subtitles');
   final FocusNode qualityFocus = FocusNode(debugLabel: 'Quality');
+  final FocusNode skipFocus = FocusNode(debugLabel: 'Skip');
   bool dialogOpen = false;
   PlaybackPlan? plan;
   int? selectedServerAudio, selectedServerSubtitle;
@@ -5547,6 +5595,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   PlayerQuality quality = playerQualities.first;
   bool retried = false, recovering = false, controls = true;
   bool isPlaying = false;
+  bool bufferingNow = false;
   bool passthrough = false;
   Offset? doubleTapPosition;
   String seekHint = '';
@@ -5575,6 +5624,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
     fontSize: 12.5,
     fontWeight: FontWeight.w600,
     color: Colors.white70,
+    letterSpacing: .2,
+    fontFeatures: [FontFeature.tabularFigures()],
   );
 
   String get directLink =>
@@ -5694,25 +5745,49 @@ class _PlaybackPageState extends State<PlaybackPage> {
     }
     return FocusTile(
       focusNode: focusNode,
-      radius: 13,
-      focusScale: 1.06,
-      ringColor: Colors.white,
+      radius: 999,
+      focusScale: primary ? 1.1 : 1.07,
+      ringColor: primary ? const Color(0xfff1ecff) : accent,
       onTap: () {
         reveal();
         action();
       },
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+      child: Container(
+        padding: EdgeInsets.symmetric(
+          horizontal: primary ? 22 : 16,
+          vertical: primary ? 13 : 11,
+        ),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(999),
+          gradient: primary
+              ? const LinearGradient(
+                  colors: [Color(0xffece5ff), Color(0xffc3b2ff), accent],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                )
+              : null,
+          color: primary ? null : Colors.white.withValues(alpha: .07),
+          border: Border.all(
+            color: primary
+                ? Colors.white.withValues(alpha: .55)
+                : Colors.white.withValues(alpha: .11),
+          ),
+        ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 22, color: primary ? accent : null),
-            const SizedBox(width: 8),
+            Icon(
+              icon,
+              size: primary ? 27 : 22,
+              color: primary ? ink : Colors.white,
+            ),
+            const SizedBox(width: 9),
             Text(
               label,
               style: TextStyle(
-                fontWeight: FontWeight.w600,
-                color: primary ? accent : null,
+                fontWeight: primary ? FontWeight.w800 : FontWeight.w600,
+                fontSize: primary ? 15.5 : 14.5,
+                color: primary ? ink : Colors.white,
               ),
             ),
           ],
@@ -5782,6 +5857,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
       }
     });
     buffering = player.stream.buffering.listen((waiting) {
+      if (mounted && waiting != bufferingNow) {
+        setState(() => bufferingNow = waiting);
+      }
       bufferingTimer?.cancel();
       if (waiting) {
         bufferingTimer = Timer(const Duration(seconds: 15), () {
@@ -5815,6 +5893,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
     if (native is NativePlayer) {
       for (final (property, value) in [
         ('sub-delay', (subtitleDelay / 1000).toString()),
+        ('sid', 'no'),
+        ('sub-auto', 'no'),
+        ('subs-fallback', 'no'),
+        ('subs-with-matching-audio', 'no'),
         ('af', dialogueBoost.audioFilter),
         ('audio-pitch-correction', 'yes'),
         ('audio-channels', 'auto'),
@@ -5992,12 +6074,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
           ? preferredSubtitleTrack.index
           : null;
       final chooseAudio = selectedServerAudio != null;
-      final chooseSubtitle =
-          selectedServerSubtitle != null && selectedServerSubtitle != -1;
-      if (chooseAudio || chooseSubtitle) {
+      if (chooseAudio) {
         plan = await openPlan(
-          audioIndex: chooseAudio ? selectedServerAudio : null,
-          subtitleIndex: chooseSubtitle ? selectedServerSubtitle : null,
+          audioIndex: selectedServerAudio,
           sourceId: initialPlan.sourceId,
         );
       }
@@ -6025,18 +6104,41 @@ class _PlaybackPageState extends State<PlaybackPage> {
             .firstOrNull;
         if (nativeAudio != null) await player.setAudioTrack(nativeAudio);
       }
-      if (!chooseSubtitle &&
-          !hasSavedSubtitleTrack &&
-          preferredSubtitle.isNotEmpty) {
-        final nativeSubtitle = player.state.tracks.subtitle
-            .where(
-              (track) =>
-                  track.id != 'no' &&
-                  languageMatches(preferredSubtitle, track.language ?? ''),
-            )
-            .firstOrNull;
-        if (nativeSubtitle != null) {
-          await player.setSubtitleTrack(nativeSubtitle);
+      // Subtitles are loaded as separate Emby text tracks, so switching or
+      // turning them off never reopens the video stream.
+      if (plan!.subtitleTracks.isNotEmpty) {
+        if (selectedServerSubtitle != null && selectedServerSubtitle! >= 0) {
+          await applyServerSubtitle(selectedServerSubtitle, remember: false);
+        } else if (selectedServerSubtitle == null &&
+            !hasSavedSubtitleTrack &&
+            preferredSubtitle.isNotEmpty) {
+          final preferred = plan!.subtitleTracks
+              .where(
+                (track) => languageMatches(preferredSubtitle, track.language),
+              )
+              .firstOrNull;
+          await applyServerSubtitle(preferred?.index, remember: false);
+        } else if (selectedServerSubtitle == null && !hasSavedSubtitleTrack) {
+          final fallback = plan!.subtitleTracks
+              .where((track) => track.isDefault)
+              .firstOrNull;
+          await applyServerSubtitle(fallback?.index, remember: false);
+        } else {
+          await player.setSubtitleTrack(SubtitleTrack.no());
+        }
+      } else {
+        await player.setSubtitleTrack(SubtitleTrack.no());
+        if (!hasSavedSubtitleTrack && preferredSubtitle.isNotEmpty) {
+          final nativeSubtitle = player.state.tracks.subtitle
+              .where(
+                (track) =>
+                    track.id != 'no' &&
+                    languageMatches(preferredSubtitle, track.language ?? ''),
+              )
+              .firstOrNull;
+          if (nativeSubtitle != null) {
+            await player.setSubtitleTrack(nativeSubtitle);
+          }
         }
       }
       report('Sessions/Playing');
@@ -6090,7 +6192,6 @@ class _PlaybackPageState extends State<PlaybackPage> {
               : position;
           final next = await openPlan(
             audioIndex: selectedServerAudio,
-            subtitleIndex: selectedServerSubtitle,
             sourceId: current.sourceId,
             forceTranscode: true,
           );
@@ -6098,6 +6199,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
           plan = next;
           await openMedia(next.url, at);
           watchStart();
+          await reapplySubtitle();
           return;
         } catch (_) {
           // Try the other player modes below.
@@ -6239,8 +6341,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     final season = item.raw['ParentIndexNumber'];
     final episode = item.raw['IndexNumber'];
     final code = [
-      if (season is num)
-        'S${season.toInt().toString().padLeft(2, '0')}',
+      if (season is num) 'S${season.toInt().toString().padLeft(2, '0')}',
       if (episode is num) 'E${episode.toInt().toString().padLeft(2, '0')}',
     ].join(' ');
     return [series, code].where((part) => part.isNotEmpty).join(' · ');
@@ -6303,336 +6404,349 @@ class _PlaybackPageState extends State<PlaybackPage> {
       ? '${value.round()}×'
       : '${value.toStringAsFixed(2).replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '')}×';
 
-  Future<void> experienceDialog() async {
+  /// Opens a player dialog with the shared dark style, stops the hide timer
+  /// and returns focus to the button that opened it.
+  Future<T?> _playerDialog<T>(WidgetBuilder builder) {
+    final returnFocus = FocusManager.instance.primaryFocus;
     dialogOpen = true;
     hideTimer?.cancel();
-    try {
-      await showDialog<void>(
-        context: context,
-        builder: (dialogContext) => StatefulBuilder(
-          builder: (context, refresh) {
-            void rate(double value) {
-              unawaited(setPlaybackRate(value));
-              refresh(() {});
-            }
+    return showDialog<T>(
+      context: context,
+      builder: (dialogContext) {
+        final theme = Theme.of(dialogContext);
+        return Theme(
+          data: theme.copyWith(
+            dialogTheme: DialogThemeData(
+              backgroundColor: const Color(0xff12141f),
+              surfaceTintColor: Colors.transparent,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(24),
+                side: BorderSide(color: Colors.white.withValues(alpha: .08)),
+              ),
+              titleTextStyle: const TextStyle(
+                fontSize: 21,
+                fontWeight: FontWeight.w800,
+                color: textMain,
+                letterSpacing: -.2,
+              ),
+            ),
+            focusColor: accent.withValues(alpha: .22),
+            hoverColor: Colors.white.withValues(alpha: .05),
+            highlightColor: Colors.transparent,
+            splashColor: Colors.transparent,
+          ),
+          child: builder(dialogContext),
+        );
+      },
+    ).whenComplete(() {
+      dialogOpen = false;
+      if (!mounted) return;
+      reveal();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !controls) return;
+        final target = returnFocus != null && returnFocus.context != null
+            ? returnFocus
+            : playFocus;
+        if (target.context != null) target.requestFocus();
+      });
+    });
+  }
 
-            void fill(bool value) {
-              unawaited(toggleFillScreen(value));
-              refresh(() {});
-            }
+  Future<void> experienceDialog() async {
+    await _playerDialog<void>(
+      (dialogContext) => StatefulBuilder(
+        builder: (context, refresh) {
+          void rate(double value) {
+            unawaited(setPlaybackRate(value));
+            refresh(() {});
+          }
 
-            void skip(bool value) {
-              unawaited(toggleAutoSkip(value));
-              refresh(() {});
-            }
+          void fill(bool value) {
+            unawaited(toggleFillScreen(value));
+            refresh(() {});
+          }
 
-            return AlertDialog(
-              title: const Text('Esperienza'),
-              content: SizedBox(
-                width: 460,
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Velocità · ${rateLabel(playbackRate)}'),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [
-                          for (final value in const [
-                            0.5,
-                            0.75,
-                            1.0,
-                            1.25,
-                            1.5,
-                            2.0,
-                          ])
-                            ChoiceChip(
-                              label: Text(rateLabel(value)),
-                              selected: playbackRate == value,
-                              onSelected: (_) => rate(value),
-                            ),
-                        ],
+          void skip(bool value) {
+            unawaited(toggleAutoSkip(value));
+            refresh(() {});
+          }
+
+          return AlertDialog(
+            title: const Text('Esperienza'),
+            content: SizedBox(
+              width: 460,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Velocità · ${rateLabel(playbackRate)}'),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        for (final (index, value) in const [
+                          0.5,
+                          0.75,
+                          1.0,
+                          1.25,
+                          1.5,
+                          2.0,
+                        ].indexed)
+                          ChoiceChip(
+                            autofocus: widget.tv && index == 0,
+                            label: Text(rateLabel(value)),
+                            selected: playbackRate == value,
+                            onSelected: (_) => rate(value),
+                          ),
+                      ],
+                    ),
+                    const Text(
+                      'La voce resta intonata.',
+                      style: TextStyle(fontSize: 12, color: textMuted),
+                    ),
+                    const SizedBox(height: 8),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Riempi schermo'),
+                      subtitle: const Text(
+                        'Taglia le bande nere e usa tutto lo schermo',
                       ),
-                      const Text(
-                        'La voce resta intonata.',
-                        style: TextStyle(fontSize: 12, color: textMuted),
+                      value: fillScreen,
+                      onChanged: fill,
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Salta sigla, riepilogo e titoli di coda',
                       ),
-                      const SizedBox(height: 8),
+                      subtitle: const Text(
+                        "Se c'è una scena dopo i titoli, Loona non salta i titoli",
+                      ),
+                      value: autoSkip,
+                      onChanged: skip,
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Continua su un altro dispositivo'),
+                      subtitle: const Text(
+                        'Salva qui il punto di riproduzione per riprenderlo da un altro Loona',
+                      ),
+                      value: handoffEnabled,
+                      onChanged: (value) {
+                        unawaited(toggleHandoff(value));
+                        refresh(() {});
+                      },
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Allinea da solo i sottotitoli di testo',
+                      ),
+                      subtitle: const Text(
+                        "A inizio riproduzione confronta l'audio con le battute e corregge lo scarto; scarica i primi minuti dal server",
+                      ),
+                      value: autoSubtitleSync,
+                      onChanged: (value) {
+                        unawaited(setAutoSubtitleSync(value));
+                        refresh(() {});
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                    const Text('Immagine'),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        for (final look in VideoLook.all)
+                          ChoiceChip(
+                            label: Text(look.name),
+                            selected: videoLook.id == look.id,
+                            onSelected: (_) {
+                              unawaited(setVideoLook(look.id));
+                              refresh(() {});
+                            },
+                          ),
+                      ],
+                    ),
+                    if (!videoLook.isDefault)
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
-                        title: const Text('Riempi schermo'),
+                        title: const Text('Confronta prima/dopo'),
                         subtitle: const Text(
-                          'Taglia le bande nere e usa tutto lo schermo',
+                          'Mostra il video originale senza effetto',
                         ),
-                        value: fillScreen,
-                        onChanged: fill,
-                      ),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text(
-                          'Salta sigla, riepilogo e titoli di coda',
-                        ),
-                        subtitle: const Text(
-                          "Se c'è una scena dopo i titoli, Loona non salta i titoli",
-                        ),
-                        value: autoSkip,
-                        onChanged: skip,
-                      ),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text(
-                          'Continua su un altro dispositivo',
-                        ),
-                        subtitle: const Text(
-                          'Salva qui il punto di riproduzione per riprenderlo da un altro Loona',
-                        ),
-                        value: handoffEnabled,
+                        value: compareLook,
                         onChanged: (value) {
-                          unawaited(toggleHandoff(value));
+                          setState(() => compareLook = value);
                           refresh(() {});
                         },
                       ),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text(
-                          'Allinea da solo i sottotitoli di testo',
-                        ),
-                        subtitle: const Text(
-                          "A inizio riproduzione confronta l'audio con le battute e corregge lo scarto; scarica i primi minuti dal server",
-                        ),
-                        value: autoSubtitleSync,
-                        onChanged: (value) {
-                          unawaited(setAutoSubtitleSync(value));
-                          refresh(() {});
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                      const Text('Immagine'),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [
-                          for (final look in VideoLook.all)
-                            ChoiceChip(
-                              label: Text(look.name),
-                              selected: videoLook.id == look.id,
-                              onSelected: (_) {
-                                unawaited(setVideoLook(look.id));
-                                refresh(() {});
-                              },
-                            ),
-                        ],
-                      ),
-                      if (!videoLook.isDefault)
-                        SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('Confronta prima/dopo'),
-                          subtitle: const Text(
-                            'Mostra il video originale senza effetto',
+                    const SizedBox(height: 8),
+                    const Text('Voce'),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        for (final level in DialogueBoost.all)
+                          ChoiceChip(
+                            label: Text(level.name),
+                            selected: dialogueBoost.id == level.id,
+                            onSelected: (_) {
+                              unawaited(setDialogueBoost(level.id));
+                              refresh(() {});
+                            },
                           ),
-                          value: compareLook,
-                          onChanged: (value) {
-                            setState(() => compareLook = value);
-                            refresh(() {});
-                          },
-                        ),
-                      const SizedBox(height: 8),
-                      const Text('Voce'),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [
-                          for (final level in DialogueBoost.all)
-                            ChoiceChip(
-                              label: Text(level.name),
-                              selected: dialogueBoost.id == level.id,
-                              onSelected: (_) {
-                                unawaited(setDialogueBoost(level.id));
-                                refresh(() {});
-                              },
-                            ),
-                        ],
-                      ),
-                      Text(
-                        'Dialog Boost: ${dialogueBoost.detail}',
-                        style: const TextStyle(fontSize: 12, color: textMuted),
-                      ),
-                      const Divider(),
-                      if (chapters.isNotEmpty)
-                        ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          leading: const Icon(Icons.list_alt_rounded),
-                          title: const Text('Capitoli'),
-                          subtitle: Text(
-                            '${chapters.length} capitoli sulla barra',
-                          ),
-                          onTap: () {
-                            Navigator.pop(dialogContext);
-                            unawaited(chaptersDialog());
-                          },
-                        ),
+                      ],
+                    ),
+                    Text(
+                      'Dialog Boost: ${dialogueBoost.detail}',
+                      style: const TextStyle(fontSize: 12, color: textMuted),
+                    ),
+                    const Divider(),
+                    if (chapters.isNotEmpty)
                       ListTile(
                         contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.monitor_heart_rounded),
-                        title: const Text('Diagnostica'),
-                        subtitle: const Text(
-                          'Perché va a scatti o cambia colore',
+                        leading: const Icon(Icons.list_alt_rounded),
+                        title: const Text('Capitoli'),
+                        subtitle: Text(
+                          '${chapters.length} capitoli sulla barra',
                         ),
                         onTap: () {
                           Navigator.pop(dialogContext);
-                          unawaited(diagnosticsDialog());
+                          unawaited(chaptersDialog());
                         },
                       ),
-                      if (!widget.item.external)
-                        ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          leading: const Icon(Icons.timer_rounded),
-                          title: const Text('Sincronizza sottotitoli'),
-                          onTap: () {
-                            Navigator.pop(dialogContext);
-                            unawaited(subtitleSync());
-                          },
-                        ),
-                    ],
-                  ),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.monitor_heart_rounded),
+                      title: const Text('Diagnostica'),
+                      subtitle: const Text(
+                        'Perché va a scatti o cambia colore',
+                      ),
+                      onTap: () {
+                        Navigator.pop(dialogContext);
+                        unawaited(diagnosticsDialog());
+                      },
+                    ),
+                    if (!widget.item.external)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.timer_rounded),
+                        title: const Text('Sincronizza sottotitoli'),
+                        onTap: () {
+                          Navigator.pop(dialogContext);
+                          unawaited(subtitleSync());
+                        },
+                      ),
+                  ],
                 ),
               ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(dialogContext),
-                  child: const Text('Chiudi'),
-                ),
-              ],
-            );
-          },
-        ),
-      );
-    } finally {
-      dialogOpen = false;
-      reveal(focusPlay: widget.tv);
-    }
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Chiudi'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
   }
 
   Future<void> chaptersDialog() async {
-    dialogOpen = true;
-    hideTimer?.cancel();
-    try {
-      await showDialog<void>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('Capitoli'),
-          content: SizedBox(
-            width: 420,
-            height: 360,
-            child: ListView.builder(
-              itemCount: chapters.length,
-              itemBuilder: (context, index) {
-                final chapter = chapters[index];
-                return ListTile(
-                  dense: true,
-                  leading: Icon(switch (chapter.kind) {
-                    ChapterKind.intro => Icons.skip_next_rounded,
-                    ChapterKind.recap => Icons.replay_rounded,
-                    ChapterKind.credits => Icons.theaters_rounded,
-                    _ => Icons.bookmark_border_rounded,
-                  }),
-                  title: Text(
-                    chapter.name.isEmpty
-                        ? 'Capitolo ${index + 1}'
-                        : chapter.name,
-                  ),
-                  subtitle: Text(clock(chapter.start)),
-                  onTap: () {
-                    Navigator.pop(dialogContext);
-                    skippedChapters.add(chapter.start.inMilliseconds);
-                    seekTo(chapter.start);
-                  },
-                );
-              },
-            ),
+    await _playerDialog<void>(
+      (dialogContext) => AlertDialog(
+        title: const Text('Capitoli'),
+        content: SizedBox(
+          width: 420,
+          height: 360,
+          child: ListView.builder(
+            itemCount: chapters.length,
+            itemBuilder: (context, index) {
+              final chapter = chapters[index];
+              return ListTile(
+                dense: true,
+                leading: Icon(switch (chapter.kind) {
+                  ChapterKind.intro => Icons.skip_next_rounded,
+                  ChapterKind.recap => Icons.replay_rounded,
+                  ChapterKind.credits => Icons.theaters_rounded,
+                  _ => Icons.bookmark_border_rounded,
+                }),
+                title: Text(
+                  chapter.name.isEmpty ? 'Capitolo ${index + 1}' : chapter.name,
+                ),
+                subtitle: Text(clock(chapter.start)),
+                onTap: () {
+                  Navigator.pop(dialogContext);
+                  skippedChapters.add(chapter.start.inMilliseconds);
+                  seekTo(chapter.start);
+                },
+              );
+            },
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Chiudi'),
-            ),
-          ],
         ),
-      );
-    } finally {
-      dialogOpen = false;
-      reveal();
-    }
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Chiudi'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> diagnosticsDialog() async {
-    dialogOpen = true;
-    hideTimer?.cancel();
-    try {
-      await showDialog<void>(
-        context: context,
-        builder: (_) => _DiagnosticsDialog(
-          player: player,
-          plan: plan,
-          quality: quality,
-          videoMode: videoMode,
-          nativeError: nativeError,
-          rate: playbackRate,
-          fillScreen: fillScreen,
-          dialogueBoost: dialogueBoost,
-          item: widget.item,
-        ),
-      );
-    } finally {
-      dialogOpen = false;
-      reveal();
-    }
+    await _playerDialog<void>(
+      (_) => _DiagnosticsDialog(
+        player: player,
+        plan: plan,
+        quality: quality,
+        videoMode: videoMode,
+        nativeError: nativeError,
+        rate: playbackRate,
+        fillScreen: fillScreen,
+        dialogueBoost: dialogueBoost,
+        item: widget.item,
+      ),
+    );
   }
 
   Future<void> qualityDialog() async {
-    dialogOpen = true;
-    hideTimer?.cancel();
-    try {
-      final choice = await showDialog<PlayerQuality>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('Qualità'),
-          content: SizedBox(
-            width: 440,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (final q in playerQualities)
-                    FocusTile(
-                      autofocus: q.id == quality.id,
-                      selected: q.id == quality.id,
-                      onTap: () => Navigator.pop(dialogContext, q),
-                      child: trackLabel(q.label, q.id == quality.id),
-                    ),
-                ],
-              ),
+    final choice = await _playerDialog<PlayerQuality>(
+      (dialogContext) => AlertDialog(
+        title: const Text('Qualità'),
+        content: SizedBox(
+          width: 440,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final q in playerQualities)
+                  FocusTile(
+                    autofocus: q.id == quality.id,
+                    selected: q.id == quality.id,
+                    onTap: () => Navigator.pop(dialogContext, q),
+                    child: trackLabel(q.label, q.id == quality.id),
+                  ),
+              ],
             ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Chiudi'),
-            ),
-          ],
         ),
-      );
-      if (choice != null && mounted && choice.id != quality.id) {
-        await applyQuality(choice);
-      }
-    } finally {
-      dialogOpen = false;
-      reveal(focusPlay: widget.tv);
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Chiudi'),
+          ),
+        ],
+      ),
+    );
+    if (choice != null && mounted && choice.id != quality.id) {
+      await applyQuality(choice);
     }
   }
 
@@ -6648,7 +6762,6 @@ class _PlaybackPageState extends State<PlaybackPage> {
       final wasPlaying = player.state.playing;
       final nextPlan = await openPlan(
         audioIndex: selectedServerAudio,
-        subtitleIndex: selectedServerSubtitle,
         sourceId: current.sourceId,
       );
       await player.open(
@@ -6664,6 +6777,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
         plan = nextPlan;
         retried = next.transcode;
       });
+      await reapplySubtitle();
     } catch (e) {
       await prefs.setString('playerQuality', previous.id);
       if (!mounted) return;
@@ -6843,26 +6957,105 @@ class _PlaybackPageState extends State<PlaybackPage> {
     ),
   );
 
+  /// Shows an Emby text subtitle as its own WebVTT track. The video stream
+  /// keeps playing, so changing or turning off subtitles is instant.
+  Future<void> applyServerSubtitle(
+    int? index, {
+    bool remember = true,
+    bool showErrors = false,
+  }) async {
+    final current = plan;
+    if (current == null ||
+        widget.item.external ||
+        current.sourceId.isEmpty ||
+        index == null ||
+        index < 0) {
+      await player.setSubtitleTrack(SubtitleTrack.no());
+      if (mounted) setState(() => selectedServerSubtitle = -1);
+      if (remember) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('preferredSubtitleLanguage', '__off');
+        await prefs.setString('subtitleTrack:${widget.item.id}', '-1');
+        await rememberTrack(subtitle: '__off');
+      }
+      return;
+    }
+    final track = current.subtitleTracks
+        .where((entry) => entry.index == index)
+        .firstOrNull;
+    final language = track?.language ?? '';
+    final label = track != null && track.label.isNotEmpty
+        ? track.label
+        : 'Sottotitolo';
+    final uri = widget.emby.subtitleVttUri(
+      widget.item.id,
+      current.sourceId,
+      index,
+    );
+    try {
+      await player.setSubtitleTrack(
+        SubtitleTrack.uri(
+          uri.toString(),
+          title: label,
+          language: language.isEmpty ? null : language,
+        ),
+      );
+    } catch (_) {
+      if (showErrors && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Sottotitolo non disponibile.')),
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
+    setState(() => selectedServerSubtitle = index);
+    if (remember) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('subtitleTrack:${widget.item.id}', '$index');
+      if (language.isNotEmpty) {
+        await prefs.setString('preferredSubtitleLanguage', language);
+        await rememberTrack(subtitle: language);
+      }
+    }
+    if (autoSubtitleSync && subtitleDelay == 0) {
+      unawaited(alignSubtitles(automatic: true));
+    }
+  }
+
+  /// Re-applies the chosen subtitle after the stream was reopened for another
+  /// reason, without touching the saved preferences.
+  Future<void> reapplySubtitle() async {
+    final current = plan;
+    if (current == null) return;
+    if (current.subtitleTracks.isNotEmpty &&
+        selectedServerSubtitle != null &&
+        selectedServerSubtitle! >= 0) {
+      await applyServerSubtitle(selectedServerSubtitle, remember: false);
+    } else {
+      await player.setSubtitleTrack(SubtitleTrack.no());
+    }
+  }
+
   Future<void> switchServerAudio(int index) async {
     if (plan == null || selectedServerAudio == index) return;
     await switchServerTracks(audioIndex: index);
   }
 
   Future<void> switchServerSubtitle(int index) async {
-    if (plan == null || selectedServerSubtitle == index) return;
-    await switchServerTracks(subtitleIndex: index);
+    if (plan == null) return;
+    if (index == selectedServerSubtitle && index >= 0) return;
+    await applyServerSubtitle(index < 0 ? -1 : index, showErrors: true);
   }
 
-  Future<void> switchServerTracks({int? audioIndex, int? subtitleIndex}) async {
+  Future<void> switchServerTracks({int? audioIndex}) async {
     final previous = plan;
     if (previous == null) return;
     final nextAudio = audioIndex ?? selectedServerAudio;
-    final nextSubtitle = subtitleIndex ?? selectedServerSubtitle;
     final at = player.state.position;
     final wasPlaying = player.state.playing;
     final next = await openPlan(
       audioIndex: nextAudio,
-      subtitleIndex: nextSubtitle,
       sourceId: previous.sourceId,
     );
     await player.open(
@@ -6873,14 +7066,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
     setState(() {
       plan = next;
       selectedServerAudio = nextAudio;
-      selectedServerSubtitle = nextSubtitle;
     });
-    if (autoSubtitleSync &&
-        subtitleDelay == 0 &&
-        nextSubtitle != null &&
-        nextSubtitle != -1) {
-      unawaited(alignSubtitles(automatic: true));
-    }
+    await reapplySubtitle();
     final prefs = await SharedPreferences.getInstance();
     if (audioIndex != null) {
       final language = next.audioTracks
@@ -6891,26 +7078,6 @@ class _PlaybackPageState extends State<PlaybackPage> {
       if (language != null && language.isNotEmpty) {
         await prefs.setString('preferredAudioLanguage', language);
         await rememberTrack(audio: language);
-      }
-    }
-    if (subtitleIndex != null) {
-      if (subtitleIndex == -1) {
-        await prefs.setString('preferredSubtitleLanguage', '__off');
-        await prefs.setString('subtitleTrack:${widget.item.id}', '-1');
-        await rememberTrack(subtitle: '__off');
-      } else {
-        final language = next.subtitleTracks
-            .where((track) => track.index == subtitleIndex)
-            .firstOrNull
-            ?.language;
-        await prefs.setString(
-          'subtitleTrack:${widget.item.id}',
-          '$subtitleIndex',
-        );
-        if (language != null && language.isNotEmpty) {
-          await prefs.setString('preferredSubtitleLanguage', language);
-          await rememberTrack(subtitle: language);
-        }
       }
     }
   }
@@ -7158,9 +7325,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
   }
 
   Future<void> subtitleStyleDialog() async {
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
+    await _playerDialog<void>(
+      (dialogContext) => StatefulBuilder(
         builder: (context, refresh) {
           void change(SubtitleAppearance value) {
             setState(() => subtitleAppearance = value);
@@ -7341,7 +7507,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
         headers: widget.emby.headers,
       );
       if (!mounted) return;
-      final result = subtitleOffset(cues.map((cue) => cue.start).toList(), speech);
+      final result = subtitleOffset(
+        cues.map((cue) => cue.start).toList(),
+        speech,
+      );
       if (result == null) {
         if (!automatic) {
           setState(
@@ -7379,9 +7548,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
   }
 
   Future<void> subtitleSync() async {
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
+    await _playerDialog<void>(
+      (dialogContext) => StatefulBuilder(
         builder: (context, refresh) {
           void change(int value) {
             final task = setSubtitleDelay(value);
@@ -7499,11 +7667,61 @@ class _PlaybackPageState extends State<PlaybackPage> {
     return '${d.inHours}:${pad(d.inMinutes.remainder(60))}:${pad(d.inSeconds.remainder(60))}';
   }
 
+  Map<FocusNode, Map<TraversalDirection, FocusNode?>> _tvMoves() => {
+    backFocus: {
+      TraversalDirection.right: experienceFocus,
+      TraversalDirection.down: seekFocus,
+    },
+    experienceFocus: {
+      TraversalDirection.left: backFocus,
+      TraversalDirection.down: qualityFocus,
+    },
+    skipFocus: {
+      TraversalDirection.left: seekFocus,
+      TraversalDirection.down: qualityFocus,
+      TraversalDirection.up: experienceFocus,
+    },
+    seekFocus: {
+      TraversalDirection.up: backFocus,
+      TraversalDirection.down: playFocus,
+    },
+    rewindFocus: {
+      TraversalDirection.right: playFocus,
+      TraversalDirection.up: seekFocus,
+      TraversalDirection.left: null,
+    },
+    playFocus: {
+      TraversalDirection.left: rewindFocus,
+      TraversalDirection.right: forwardFocus,
+      TraversalDirection.up: seekFocus,
+    },
+    forwardFocus: {
+      TraversalDirection.left: playFocus,
+      TraversalDirection.right: audioFocus,
+      TraversalDirection.up: seekFocus,
+    },
+    audioFocus: {
+      TraversalDirection.left: forwardFocus,
+      TraversalDirection.right: subtitleFocus,
+      TraversalDirection.up: seekFocus,
+    },
+    subtitleFocus: {
+      TraversalDirection.left: audioFocus,
+      TraversalDirection.right: qualityFocus,
+      TraversalDirection.up: experienceFocus,
+    },
+    qualityFocus: {
+      TraversalDirection.left: subtitleFocus,
+      TraversalDirection.up: experienceFocus,
+      TraversalDirection.right: null,
+    },
+  };
+
   @override
   Widget build(BuildContext context) {
     final logo = widget.emby.image(widget.item, 'Logo');
     final headers = widget.item.external ? null : widget.emby.headers;
-    return Focus(
+    final screen = Focus(
       focusNode: rootFocus,
       autofocus: true,
       onKeyEvent: (node, event) {
@@ -7580,6 +7798,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
                     right: 20,
                     bottom: controls ? 196 : 36,
                     child: FocusTile(
+                      focusNode: skipFocus,
                       radius: 999,
                       ringColor: Colors.white,
                       onTap: () {
@@ -7625,6 +7844,50 @@ class _PlaybackPageState extends State<PlaybackPage> {
                   );
                 },
               ),
+            if (bufferingNow && error.isEmpty && !dialogOpen)
+              IgnorePointer(
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  child: Padding(
+                    padding: EdgeInsets.only(top: widget.tv ? 92 : 64),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: .55),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: .10),
+                        ),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SizedBox(
+                            width: 15,
+                            height: 15,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: accent,
+                            ),
+                          ),
+                          SizedBox(width: 10),
+                          Text(
+                            'Caricamento…',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             if (seekHint.isNotEmpty)
               IgnorePointer(
                 child: Center(
@@ -7648,308 +7911,380 @@ class _PlaybackPageState extends State<PlaybackPage> {
                   ),
                 ),
               ),
-            if (controls || error.isNotEmpty)
-              SafeArea(
-                child: Column(
-                  children: [
-                    Container(
-                      decoration: const BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [Color(0xcc000000), Colors.transparent],
-                        ),
-                      ),
-                      padding: const EdgeInsets.fromLTRB(8, 6, 16, 22),
-                      child: Row(
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 200),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              transitionBuilder: (child, animation) => FadeTransition(
+                opacity: animation,
+                child: SlideTransition(
+                  position: Tween(
+                    begin: const Offset(0, .035),
+                    end: Offset.zero,
+                  ).animate(animation),
+                  child: child,
+                ),
+              ),
+              child: !(controls || error.isNotEmpty)
+                  ? const SizedBox.shrink(key: ValueKey('playerHidden'))
+                  : SafeArea(
+                      key: const ValueKey('playerControls'),
+                      child: Column(
                         children: [
-                          if (widget.tv)
-                            FocusTile(
-                              focusNode: backFocus,
-                              radius: 999,
-                              ringColor: Colors.white,
-                              focusScale: 1.08,
-                              onTap: () => Navigator.pop(context),
-                              child: const Padding(
-                                padding: EdgeInsets.all(8),
-                                child: Icon(Icons.arrow_back_rounded),
+                          Container(
+                            decoration: const BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  Color(0xdd000000),
+                                  Color(0x66000000),
+                                  Colors.transparent,
+                                ],
+                                stops: [0, .55, 1],
                               ),
-                            )
-                          else
-                            IconButton(
-                              onPressed: () => Navigator.pop(context),
-                              icon: const Icon(Icons.arrow_back_rounded),
                             ),
-                          const SizedBox(width: 6),
-                          Expanded(
+                            padding: widget.tv
+                                ? const EdgeInsets.fromLTRB(20, 12, 24, 34)
+                                : const EdgeInsets.fromLTRB(8, 6, 16, 22),
                             child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                if (logo != null)
-                                  Flexible(
-                                    child: SizedBox(
-                                      height: 40,
-                                      child: Artwork(
-                                        url: logo,
-                                        headers: headers,
-                                        fit: BoxFit.contain,
-                                        alignment: Alignment.centerLeft,
-                                        fallback: Text(
-                                          widget.item.title,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            fontSize: 20,
-                                            fontWeight: FontWeight.w700,
-                                            letterSpacing: -.2,
+                                if (widget.tv)
+                                  FocusTile(
+                                    focusNode: backFocus,
+                                    radius: 999,
+                                    ringColor: Colors.white,
+                                    focusScale: 1.08,
+                                    onTap: () => Navigator.pop(context),
+                                    child: Container(
+                                      padding: const EdgeInsets.all(11),
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: Colors.white.withValues(
+                                          alpha: .08,
+                                        ),
+                                        border: Border.all(
+                                          color: Colors.white.withValues(
+                                            alpha: .12,
                                           ),
                                         ),
+                                      ),
+                                      child: const Icon(
+                                        Icons.arrow_back_rounded,
+                                        size: 24,
                                       ),
                                     ),
                                   )
                                 else
-                                  Expanded(
-                                    child: Text(
-                                      widget.item.title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 20,
-                                        fontWeight: FontWeight.w700,
-                                        letterSpacing: -.2,
-                                      ),
-                                    ),
+                                  IconButton(
+                                    onPressed: () => Navigator.pop(context),
+                                    icon: const Icon(Icons.arrow_back_rounded),
                                   ),
-                                const SizedBox(width: 10),
-                                controlButton(
-                                  Icons.tune_rounded,
-                                  'Esperienza',
-                                  experienceDialog,
-                                  focusNode: experienceFocus,
-                                ),
-                                const SizedBox(width: 4),
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Image.asset(
-                                      'assets/branding/loona-icon.png',
-                                      width: 28,
-                                      height: 28,
-                                    ),
-                                    const SizedBox(width: 8),
-                                    const Text(
-                                      'Loona',
-                                      style: TextStyle(
-                                        fontSize: 17,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const Spacer(),
-                    if (error.isNotEmpty)
-                      Container(
-                        margin: const EdgeInsets.symmetric(horizontal: 24),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 20,
-                          vertical: 14,
-                        ),
-                        decoration: BoxDecoration(
-                          color: surface.withValues(alpha: .92),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: line),
-                        ),
-                        child: Text(
-                          error,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 15,
-                          ),
-                        ),
-                      ),
-                    Container(
-                      decoration: const BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.bottomCenter,
-                          end: Alignment.topCenter,
-                          colors: [
-                            Color(0xe6000000),
-                            Color(0x80000000),
-                            Colors.transparent,
-                          ],
-                          stops: [0, .55, 1],
-                        ),
-                      ),
-                      padding: EdgeInsets.fromLTRB(
-                        24,
-                        44,
-                        24,
-                        widget.tv ? 16 : 12,
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          ListenableBuilder(
-                            listenable: Listenable.merge([playhead, length]),
-                            builder: (context, _) {
-                              final fallback = Duration(
-                                seconds: widget.item.duration.round(),
-                              );
-                              final total = length.value > Duration.zero
-                                  ? length.value
-                                  : fallback;
-                              final current =
-                                  total > Duration.zero &&
-                                      playhead.value > total
-                                  ? total
-                                  : playhead.value;
-                              return Column(
-                                children: [
-                                  Focus(
-                                    focusNode: widget.tv ? seekFocus : null,
-                                    canRequestFocus: widget.tv,
-                                    onFocusChange: (focused) {
-                                      if (widget.tv) {
-                                        setState(() => seekFocused = focused);
-                                      }
-                                    },
-                                    onKeyEvent: (node, event) {
-                                      if (!widget.tv ||
-                                          event is! KeyDownEvent) {
-                                        return KeyEventResult.ignored;
-                                      }
-                                      if (event.logicalKey ==
-                                          LogicalKeyboardKey.arrowLeft) {
-                                        seekTo(
-                                          position -
-                                              const Duration(seconds: 10),
-                                        );
-                                        return KeyEventResult.handled;
-                                      }
-                                      if (event.logicalKey ==
-                                          LogicalKeyboardKey.arrowRight) {
-                                        seekTo(
-                                          position +
-                                              const Duration(seconds: 10),
-                                        );
-                                        return KeyEventResult.handled;
-                                      }
-                                      return KeyEventResult.ignored;
-                                    },
-                                    child: LoonaSeekBar(
-                                      position: playhead,
-                                      duration: length,
-                                      fallbackDuration: fallback,
-                                      onSeek: seekTo,
-                                      focused: widget.tv && seekFocused,
-                                      markers: [
-                                        for (final chapter in chapters)
-                                          if (total.inMilliseconds > 0)
-                                            chapter.start.inMilliseconds /
-                                                total.inMilliseconds,
-                                      ],
-                                    ),
-                                  ),
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                    ),
-                                    child: Row(
-                                      mainAxisAlignment:
-                                          MainAxisAlignment.spaceBetween,
-                                      children: [
-                                        Text(clock(current), style: timeStyle),
-                                        Text(clock(total), style: timeStyle),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              );
-                            },
-                          ),
-                          const SizedBox(height: 10),
-                          SizedBox(
-                            height: widget.tv ? 54 : 52,
-                            child: Stack(
-                              alignment: Alignment.center,
-                              children: [
-                                Align(
-                                  alignment: Alignment.centerRight,
+                                const SizedBox(width: 6),
+                                Expanded(
                                   child: Row(
-                                    mainAxisSize: MainAxisSize.min,
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
                                     children: [
-                                      controlButton(
-                                        Icons.audiotrack_rounded,
-                                        'Audio',
-                                        () => tracks(true),
-                                        focusNode: audioFocus,
-                                      ),
-                                      const SizedBox(width: 6),
-                                      controlButton(
-                                        Icons.subtitles_rounded,
-                                        'Sottotitoli',
-                                        () => tracks(false),
-                                        focusNode: subtitleFocus,
-                                      ),
-                                      const SizedBox(width: 6),
-                                      controlButton(
-                                        Icons.high_quality_rounded,
-                                        'Qualità',
-                                        qualityDialog,
-                                        focusNode: qualityFocus,
-                                      ),
-                                      if (!widget.tv &&
-                                          CastController
-                                              .instance
-                                              .available) ...[
-                                        const SizedBox(width: 6),
-                                        controlButton(
-                                          Icons.cast_rounded,
-                                          'Trasmetti',
-                                          _castFromPlayer,
+                                      if (logo != null)
+                                        Flexible(
+                                          child: SizedBox(
+                                            height: 40,
+                                            child: Artwork(
+                                              url: logo,
+                                              headers: headers,
+                                              fit: BoxFit.contain,
+                                              alignment: Alignment.centerLeft,
+                                              fallback: Text(
+                                                widget.item.title,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  fontSize: 20,
+                                                  fontWeight: FontWeight.w700,
+                                                  letterSpacing: -.2,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        )
+                                      else
+                                        Expanded(
+                                          child: Text(
+                                            widget.item.title,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 20,
+                                              fontWeight: FontWeight.w700,
+                                              letterSpacing: -.2,
+                                            ),
+                                          ),
                                         ),
-                                      ],
+                                      const SizedBox(width: 10),
+                                      controlButton(
+                                        Icons.tune_rounded,
+                                        'Esperienza',
+                                        experienceDialog,
+                                        focusNode: experienceFocus,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Image.asset(
+                                            'assets/branding/loona-icon.png',
+                                            width: 28,
+                                            height: 28,
+                                          ),
+                                          const SizedBox(width: 8),
+                                          const Text(
+                                            'Loona',
+                                            style: TextStyle(
+                                              fontSize: 17,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                     ],
                                   ),
                                 ),
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    controlButton(
-                                      Icons.replay_10_rounded,
-                                      'Indietro 10 s',
-                                      () => seekTo(
-                                        position - const Duration(seconds: 10),
+                              ],
+                            ),
+                          ),
+                          const Spacer(),
+                          if (error.isNotEmpty)
+                            Container(
+                              margin: const EdgeInsets.symmetric(
+                                horizontal: 24,
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 20,
+                                vertical: 14,
+                              ),
+                              decoration: BoxDecoration(
+                                color: surface.withValues(alpha: .92),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(color: line),
+                              ),
+                              child: Text(
+                                error,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 15,
+                                ),
+                              ),
+                            ),
+                          Container(
+                            decoration: const BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.bottomCenter,
+                                end: Alignment.topCenter,
+                                colors: [
+                                  Color(0xf0000000),
+                                  Color(0x99000000),
+                                  Colors.transparent,
+                                ],
+                                stops: [0, .55, 1],
+                              ),
+                            ),
+                            padding: EdgeInsets.fromLTRB(
+                              widget.tv ? 36 : 24,
+                              widget.tv ? 64 : 44,
+                              widget.tv ? 36 : 24,
+                              widget.tv ? 20 : 12,
+                            ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                ListenableBuilder(
+                                  listenable: Listenable.merge([
+                                    playhead,
+                                    length,
+                                  ]),
+                                  builder: (context, _) {
+                                    final fallback = Duration(
+                                      seconds: widget.item.duration.round(),
+                                    );
+                                    final total = length.value > Duration.zero
+                                        ? length.value
+                                        : fallback;
+                                    final current =
+                                        total > Duration.zero &&
+                                            playhead.value > total
+                                        ? total
+                                        : playhead.value;
+                                    return Column(
+                                      children: [
+                                        Focus(
+                                          focusNode: widget.tv
+                                              ? seekFocus
+                                              : null,
+                                          canRequestFocus: widget.tv,
+                                          onFocusChange: (focused) {
+                                            if (widget.tv) {
+                                              setState(
+                                                () => seekFocused = focused,
+                                              );
+                                            }
+                                          },
+                                          onKeyEvent: (node, event) {
+                                            if (!widget.tv ||
+                                                event is! KeyDownEvent) {
+                                              return KeyEventResult.ignored;
+                                            }
+                                            if (event.logicalKey ==
+                                                LogicalKeyboardKey.arrowLeft) {
+                                              seekTo(
+                                                position -
+                                                    const Duration(seconds: 10),
+                                              );
+                                              return KeyEventResult.handled;
+                                            }
+                                            if (event.logicalKey ==
+                                                LogicalKeyboardKey.arrowRight) {
+                                              seekTo(
+                                                position +
+                                                    const Duration(seconds: 10),
+                                              );
+                                              return KeyEventResult.handled;
+                                            }
+                                            return KeyEventResult.ignored;
+                                          },
+                                          child: LoonaSeekBar(
+                                            position: playhead,
+                                            duration: length,
+                                            fallbackDuration: fallback,
+                                            onSeek: seekTo,
+                                            focused: widget.tv && seekFocused,
+                                            markers: [
+                                              for (final chapter in chapters)
+                                                if (total.inMilliseconds > 0)
+                                                  chapter.start.inMilliseconds /
+                                                      total.inMilliseconds,
+                                            ],
+                                          ),
+                                        ),
+                                        Padding(
+                                          padding: EdgeInsets.symmetric(
+                                            horizontal: widget.tv ? 16 : 8,
+                                            vertical: widget.tv ? 2 : 0,
+                                          ),
+                                          child: Row(
+                                            mainAxisAlignment:
+                                                MainAxisAlignment.spaceBetween,
+                                            children: [
+                                              Text(
+                                                clock(current),
+                                                style: widget.tv
+                                                    ? timeStyle.copyWith(
+                                                        fontSize: 15,
+                                                        color: Colors.white,
+                                                      )
+                                                    : timeStyle,
+                                              ),
+                                              Text(
+                                                clock(total),
+                                                style: widget.tv
+                                                    ? timeStyle.copyWith(
+                                                        fontSize: 15,
+                                                        color: Colors.white
+                                                            .withValues(
+                                                              alpha: .6,
+                                                            ),
+                                                      )
+                                                    : timeStyle,
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    );
+                                  },
+                                ),
+                                const SizedBox(height: 10),
+                                SizedBox(
+                                  height: widget.tv ? 54 : 52,
+                                  child: Stack(
+                                    alignment: Alignment.center,
+                                    children: [
+                                      Align(
+                                        alignment: Alignment.centerRight,
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            controlButton(
+                                              Icons.audiotrack_rounded,
+                                              'Audio',
+                                              () => tracks(true),
+                                              focusNode: audioFocus,
+                                            ),
+                                            const SizedBox(width: 6),
+                                            controlButton(
+                                              Icons.subtitles_rounded,
+                                              'Sottotitoli',
+                                              () => tracks(false),
+                                              focusNode: subtitleFocus,
+                                            ),
+                                            const SizedBox(width: 6),
+                                            controlButton(
+                                              Icons.high_quality_rounded,
+                                              'Qualità',
+                                              qualityDialog,
+                                              focusNode: qualityFocus,
+                                            ),
+                                            if (!widget.tv &&
+                                                CastController
+                                                    .instance
+                                                    .available) ...[
+                                              const SizedBox(width: 6),
+                                              controlButton(
+                                                Icons.cast_rounded,
+                                                'Trasmetti',
+                                                _castFromPlayer,
+                                              ),
+                                            ],
+                                          ],
+                                        ),
                                       ),
-                                      focusNode: rewindFocus,
-                                    ),
-                                    const SizedBox(width: 6),
-                                    controlButton(
-                                      isPlaying
-                                          ? Icons.pause_rounded
-                                          : Icons.play_arrow_rounded,
-                                      isPlaying ? 'Pausa' : 'Riproduci',
-                                      togglePlay,
-                                      focusNode: playFocus,
-                                      primary: true,
-                                    ),
-                                    const SizedBox(width: 6),
-                                    controlButton(
-                                      Icons.forward_10_rounded,
-                                      'Avanti 10 s',
-                                      () => seekTo(
-                                        position + const Duration(seconds: 10),
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          controlButton(
+                                            Icons.replay_10_rounded,
+                                            'Indietro 10 s',
+                                            () => seekTo(
+                                              position -
+                                                  const Duration(seconds: 10),
+                                            ),
+                                            focusNode: rewindFocus,
+                                          ),
+                                          const SizedBox(width: 6),
+                                          controlButton(
+                                            isPlaying
+                                                ? Icons.pause_rounded
+                                                : Icons.play_arrow_rounded,
+                                            isPlaying ? 'Pausa' : 'Riproduci',
+                                            togglePlay,
+                                            focusNode: playFocus,
+                                            primary: true,
+                                          ),
+                                          const SizedBox(width: 6),
+                                          controlButton(
+                                            Icons.forward_10_rounded,
+                                            'Avanti 10 s',
+                                            () => seekTo(
+                                              position +
+                                                  const Duration(seconds: 10),
+                                            ),
+                                            focusNode: forwardFocus,
+                                          ),
+                                        ],
                                       ),
-                                      focusNode: forwardFocus,
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
                               ],
                             ),
@@ -7957,12 +8292,15 @@ class _PlaybackPageState extends State<PlaybackPage> {
                         ],
                       ),
                     ),
-                  ],
-                ),
-              ),
+            ),
           ],
         ),
       ),
+    );
+    if (!widget.tv) return screen;
+    return FocusTraversalGroup(
+      policy: PlayerTraversalPolicy(_tvMoves()),
+      child: screen,
     );
   }
 }

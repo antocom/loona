@@ -516,18 +516,20 @@ class EmbyClient {
   }
 
   /// Downloads a text subtitle as WebVTT, used for the resume context.
+  /// WebVTT address of an Emby subtitle track. The URL carries the token, so
+  /// the player can load it as an external subtitle without extra headers.
+  Uri subtitleVttUri(String item, String source, int index) => endpoint(
+    'Videos/$item/$source/Subtitles/$index/Stream.vtt',
+    {'api_key': token},
+  );
+
   Future<List<SubtitleCue>> subtitleVtt(
     String item,
     String source,
     int index,
   ) async {
     final response = await httpClient
-        .get(
-          endpoint('Videos/$item/$source/Subtitles/$index/Stream.vtt', {
-            'api_key': token,
-          }),
-          headers: headers,
-        )
+        .get(subtitleVttUri(item, source, index), headers: headers)
         .timeout(const Duration(seconds: 12));
     if (response.statusCode < 200 || response.statusCode >= 300) {
       return const [];
