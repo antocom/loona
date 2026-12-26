@@ -17,6 +17,7 @@ import 'release_updates.dart';
 import 'subtitle_timing.dart';
 import 'subtitle_appearance.dart';
 import 'video_look.dart';
+import 'dialogue_boost.dart';
 import 'smart_playback.dart';
 import 'shared_settings.dart';
 import 'handoff.dart';
@@ -5557,6 +5558,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   final FocusNode experienceFocus = FocusNode(debugLabel: 'Experience');
   SubtitleAppearance subtitleAppearance = const SubtitleAppearance();
   VideoLook videoLook = VideoLook.standard;
+  DialogueBoost dialogueBoost = DialogueBoost.off;
   bool compareLook = false;
   String handoffDeviceIdValue = '';
   bool handoffEnabled = true;
@@ -5808,6 +5810,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     if (native is NativePlayer) {
       for (final (property, value) in [
         ('sub-delay', (subtitleDelay / 1000).toString()),
+        ('af', dialogueBoost.audioFilter),
         ('audio-pitch-correction', 'yes'),
         ('audio-channels', 'auto'),
         ('cache', 'yes'),
@@ -5896,6 +5899,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
         setState(() {
           subtitleAppearance = SubtitleAppearance.load(prefs);
           videoLook = VideoLook.load(prefs);
+          dialogueBoost = DialogueBoost.load(prefs);
         });
       }
       await configureNative();
@@ -6197,6 +6201,21 @@ class _PlaybackPageState extends State<PlaybackPage> {
     unawaited(SharedSettings.publish());
   }
 
+  Future<void> setDialogueBoost(String id) async {
+    final next = DialogueBoost.lookup(id);
+    setState(() => dialogueBoost = next);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('dialogueBoost', next.id);
+    final native = player.platform;
+    if (native is NativePlayer) {
+      try {
+        await native.setProperty('af', next.audioFilter);
+      } catch (_) {
+        // Some playback backends do not support audio filters.
+      }
+    }
+  }
+
   Future<void> toggleHandoff(bool value) async {
     setState(() => handoffEnabled = value);
     final prefs = await SharedPreferences.getInstance();
@@ -6398,6 +6417,28 @@ class _PlaybackPageState extends State<PlaybackPage> {
                             refresh(() {});
                           },
                         ),
+                      const SizedBox(height: 8),
+                      const Text('Voce'),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          for (final level in DialogueBoost.all)
+                            ChoiceChip(
+                              label: Text(level.name),
+                              selected: dialogueBoost.id == level.id,
+                              onSelected: (_) {
+                                unawaited(setDialogueBoost(level.id));
+                                refresh(() {});
+                              },
+                            ),
+                        ],
+                      ),
+                      Text(
+                        'Dialog Boost: ${dialogueBoost.detail}',
+                        style: const TextStyle(fontSize: 12, color: textMuted),
+                      ),
                       const Divider(),
                       if (chapters.isNotEmpty)
                         ListTile(
@@ -6520,6 +6561,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
           nativeError: nativeError,
           rate: playbackRate,
           fillScreen: fillScreen,
+          dialogueBoost: dialogueBoost,
           item: widget.item,
         ),
       );
@@ -7935,6 +7977,7 @@ class _DiagnosticsDialog extends StatefulWidget {
   final String videoMode, nativeError;
   final double rate;
   final bool fillScreen;
+  final DialogueBoost dialogueBoost;
   final LoonaItem item;
   const _DiagnosticsDialog({
     required this.player,
@@ -7944,6 +7987,7 @@ class _DiagnosticsDialog extends StatefulWidget {
     required this.nativeError,
     required this.rate,
     required this.fillScreen,
+    required this.dialogueBoost,
     required this.item,
   });
   @override
@@ -8059,6 +8103,12 @@ class _DiagnosticsDialogState extends State<_DiagnosticsDialog> {
                 widget.fillScreen
                     ? 'Riempito, bande nere tagliate'
                     : 'Adattato con bande nere',
+              ),
+              row(
+                'Voce',
+                widget.dialogueBoost.isOff
+                    ? 'Originale'
+                    : 'Dialog Boost ${widget.dialogueBoost.name}',
               ),
               row('Stato', state.playing ? 'In riproduzione' : 'In pausa'),
               if (widget.nativeError.isNotEmpty)

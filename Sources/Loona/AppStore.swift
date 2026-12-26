@@ -41,6 +41,11 @@ final class AppStore: ObservableObject {
     @Published private(set) var externalSubtitleName: String?
     @Published private var externalCues: [SubtitleCue] = []
     @Published private(set) var subtitleDelay = SubtitleTiming.clamp(UserDefaults.standard.integer(forKey: "subtitleDelayMs"))
+    @Published private(set) var dialogueBoost = DialogueBoost.load()
+    @Published private(set) var dialogueBoostApplied = false
+    @Published private(set) var autoSubtitleSync = UserDefaults.standard.object(forKey: "autoSubtitleSync") as? Bool ?? true
+    @Published private(set) var subtitleSyncBusy = false
+    @Published var subtitleSyncStatus: String?
     @Published private(set) var playbackRate = UserDefaults.standard.object(forKey: "playbackRate") as? Double ?? 1.0
     @Published private(set) var fillScreen = UserDefaults.standard.bool(forKey: "playerFillScreen")
     @Published private(set) var autoSkip = UserDefaults.standard.object(forKey: "autoSkipChapters") as? Bool ?? true
@@ -326,6 +331,7 @@ final class AppStore: ObservableObject {
             next.volume = Float(volume)
             next.isMuted = muted
             player = next
+            applyDialogueBoost(asset: asset, item: playerItem, generation: current)
             Task { await loadTracks(asset: asset, item: playerItem, generation: current) }
             lastReport = -10
             lastLocalSave = -10
@@ -530,6 +536,7 @@ final class AppStore: ObservableObject {
         subtitleSelection = nil
         externalCues = cues
         externalSubtitleName = subtitle.title
+        if autoSubtitleSync, subtitleDelay == 0 { alignSubtitles(automatic: true) }
         let audioChange = selectedServerAudio != nil && selectedServerAudio != defaultAudioIndex
         if audioChange || (selectedServerSubtitle != nil && selectedServerSubtitle != -1) {
             restartWithTracks(audio: selectedServerAudio, subtitle: -1, preserveText: true)
@@ -584,6 +591,7 @@ final class AppStore: ObservableObject {
                         guard generation == current, subtitleRequest == request else { return }
                         externalCues = cues
                         subtitleSelection = index
+                        if autoSubtitleSync, subtitleDelay == 0 { alignSubtitles(automatic: true) }
                         let audioChange = selectedServerAudio != nil && selectedServerAudio != defaultAudioIndex
                         if audioChange || (selectedServerSubtitle != nil && selectedServerSubtitle != -1) {
                             restartWithTracks(audio: selectedServerAudio, subtitle: -1, preserveText: true)
@@ -630,6 +638,105 @@ final class AppStore: ObservableObject {
     func setSubtitleDelay(_ value: Int) {
         subtitleDelay = SubtitleTiming.clamp(value)
         UserDefaults.standard.set(subtitleDelay, forKey: "subtitleDelayMs")
+    }
+
+    func setDialogueBoost(_ level: DialogueBoost) {
+        dialogueBoost = level
+        UserDefaults.standard.set(level.rawValue, forKey: "dialogueBoost")
+        dialogueBoostApplied = false
+        guard let item = player?.currentItem else { return }
+        if level == .off {
+            item.audioMix = nil
+            return
+        }
+        let asset = item.asset
+        let current = generation
+        Task {
+            let mix = await DialogueBoostAudio.audioMix(for: asset, level: level)
+            guard generation == current, player?.currentItem === item else { return }
+            item.audioMix = mix
+            dialogueBoostApplied = mix != nil
+        }
+    }
+
+    var dialogueBoostDescription: String {
+        guard dialogueBoost != .off else { return "Originale" }
+        return dialogueBoostApplied
+            ? "\(dialogueBoost.name): voce più chiara"
+            : "\(dialogueBoost.name) non disponibile per questo flusso"
+    }
+
+    private func applyDialogueBoost(asset: AVAsset, item: AVPlayerItem, generation current: UUID) {
+        dialogueBoostApplied = false
+        let level = dialogueBoost
+        guard level != .off else {
+            item.audioMix = nil
+            return
+        }
+        Task {
+            let mix = await DialogueBoostAudio.audioMix(for: asset, level: level)
+            guard generation == current, player?.currentItem === item else { return }
+            item.audioMix = mix
+            dialogueBoostApplied = mix != nil
+        }
+    }
+
+    func setAutoSubtitleSync(_ value: Bool) {
+        autoSubtitleSync = value
+        UserDefaults.standard.set(value, forKey: "autoSubtitleSync")
+    }
+
+    private func flashHint(_ text: String, seconds: Double = 2) {
+        skipHint = text
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            if skipHint == text { skipHint = nil }
+        }
+    }
+
+    /// Compares the subtitle cue starts with the speech found in the audio and
+    /// sets the delay that lines them up. With [automatic] it runs silently
+    /// and only for local files, where reading the audio costs no bandwidth.
+    func alignSubtitles(automatic: Bool = false) {
+        guard !subtitleSyncBusy else { return }
+        guard let item = playingItem, !externalCues.isEmpty,
+              let asset = player?.currentItem?.asset else {
+            if !automatic {
+                subtitleSyncStatus = "Serve un sottotitolo di testo. Scegli una traccia di testo o scaricane uno."
+            }
+            return
+        }
+        if automatic && item.filePath == nil { return }
+        let starts = externalCues.map(\.start)
+        let current = generation
+        subtitleSyncBusy = true
+        subtitleSyncStatus = automatic ? nil : "Analisi dell'audio in corso…"
+        Task {
+            defer { if generation == current { subtitleSyncBusy = false } }
+            do {
+                let speech = try await SubtitleSync.speechFrames(for: asset)
+                guard generation == current else { return }
+                guard let result = SubtitleSync.offset(cueStarts: starts, speech: speech) else {
+                    if !automatic {
+                        subtitleSyncStatus = "Lo scarto non è misurabile. Regola i sottotitoli a mano."
+                    }
+                    return
+                }
+                let milliseconds = Int((result.offset * 1000).rounded())
+                if abs(milliseconds) < 20 {
+                    subtitleSyncStatus = "I sottotitoli sono già allineati."
+                    if !automatic { flashHint("Sottotitoli già allineati") }
+                } else {
+                    setSubtitleDelay(milliseconds)
+                    let text = String(format: "%+d ms", subtitleDelay)
+                    subtitleSyncStatus = "Sottotitoli spostati di \(text)."
+                    flashHint("Sottotitoli allineati: \(text)")
+                }
+            } catch {
+                guard generation == current else { return }
+                subtitleSyncStatus = automatic ? nil : error.localizedDescription
+            }
+        }
     }
 
     private func rememberTrack(field: String, language: String?) {
@@ -823,6 +930,9 @@ final class AppStore: ObservableObject {
         failureObserver = nil
         recovering = false
         pendingResume = nil
+        dialogueBoostApplied = false
+        subtitleSyncBusy = false
+        subtitleSyncStatus = nil
         if let p = player {
             if let observer { p.removeTimeObserver(observer) }
             let seconds = p.currentTime().seconds

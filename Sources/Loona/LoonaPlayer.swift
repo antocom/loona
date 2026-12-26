@@ -632,6 +632,16 @@ struct PlayerScreen: View {
                 Text("Mostra il video originale senza effetto.")
                     .font(.caption2).foregroundStyle(LoonaStyle.muted)
             }
+            Text("Voce").font(.caption).foregroundStyle(LoonaStyle.muted)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                ForEach(DialogueBoost.allCases) { level in
+                    PlayerPillButton(title: level.name, symbol: "waveform",
+                                     active: store.dialogueBoost == level) {
+                        store.setDialogueBoost(level)
+                    }
+                }
+            }
+            Text(store.dialogueBoost.detail).font(.caption2).foregroundStyle(LoonaStyle.muted)
             if !store.chapters.isEmpty {
                 Text("Capitoli").font(.caption).foregroundStyle(LoonaStyle.muted)
                 ScrollView {
@@ -669,6 +679,7 @@ struct PlayerScreen: View {
                 diagnosticRow("Stato", store.playbackPhase == .playing ? "In riproduzione" : "In pausa")
                 diagnosticRow("Handoff", store.handoffEnabled ? "Attivo" : "Spento")
                 diagnosticRow("Immagine", store.videoLook.isDefault ? "Originale" : store.videoLook.name)
+                diagnosticRow("Voce", store.dialogueBoostDescription)
             }
         }
         .padding(24)
@@ -803,6 +814,25 @@ private struct SubtitleSyncPanel: View {
                 Button("Applica") { if let value = Int(entry) { update(value) } }
                 Button("Azzera") { update(0) }
             }
+            Divider().overlay(.white.opacity(0.12))
+            HStack {
+                Button(store.subtitleSyncBusy ? "Analisi…" : "Allinea automaticamente") {
+                    store.alignSubtitles()
+                }
+                .disabled(store.subtitleSyncBusy)
+                Spacer()
+                Toggle("Allinea da solo i file locali", isOn: Binding(
+                    get: { store.autoSubtitleSync },
+                    set: { store.setAutoSubtitleSync($0) }))
+                    .toggleStyle(.switch)
+            }
+            if let status = store.subtitleSyncStatus {
+                Text(status).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("Loona confronta l'inizio delle battute con l'audio dei primi 4 minuti. Funziona con i sottotitoli di testo.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(24)
         .frame(maxWidth: 440)
