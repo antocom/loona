@@ -18,6 +18,8 @@ import 'subtitle_timing.dart';
 import 'subtitle_appearance.dart';
 import 'video_look.dart';
 import 'dialogue_boost.dart';
+import 'subtitle_analysis.dart';
+import 'subtitle_sync.dart';
 import 'smart_playback.dart';
 import 'shared_settings.dart';
 import 'handoff.dart';
@@ -5550,6 +5552,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
   String seekHint = '';
   Timer? seekHintTimer;
   int subtitleDelay = 0;
+  bool autoSubtitleSync = false;
+  bool subtitleSyncBusy = false;
+  String subtitleSyncStatus = '';
   double playbackRate = 1.0;
   bool fillScreen = false;
   bool autoSkip = true;
@@ -5908,6 +5913,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
           .toDouble();
       fillScreen = prefs.getBool('playerFillScreen') ?? false;
       autoSkip = prefs.getBool('autoSkipChapters') ?? true;
+      autoSubtitleSync = prefs.getBool('autoSubtitleSync') ?? false;
       if (directLink.isNotEmpty) {
         plan = PlaybackPlan(Uri.parse(directLink), 'Link', '', '');
         if (!mounted) return;
@@ -6035,6 +6041,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
       }
       report('Sessions/Playing');
       reveal(focusPlay: true);
+      if (autoSubtitleSync && subtitleDelay == 0) {
+        unawaited(alignSubtitles(automatic: true));
+      }
     } catch (e) {
       if (!mounted) return;
       if (plan == null) {
@@ -6383,6 +6392,20 @@ class _PlaybackPageState extends State<PlaybackPage> {
                         value: handoffEnabled,
                         onChanged: (value) {
                           unawaited(toggleHandoff(value));
+                          refresh(() {});
+                        },
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text(
+                          'Allinea da solo i sottotitoli di testo',
+                        ),
+                        subtitle: const Text(
+                          "A inizio riproduzione confronta l'audio con le battute e corregge lo scarto; scarica i primi minuti dal server",
+                        ),
+                        value: autoSubtitleSync,
+                        onChanged: (value) {
+                          unawaited(setAutoSubtitleSync(value));
                           refresh(() {});
                         },
                       ),
@@ -6852,6 +6875,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
       selectedServerAudio = nextAudio;
       selectedServerSubtitle = nextSubtitle;
     });
+    if (autoSubtitleSync &&
+        subtitleDelay == 0 &&
+        nextSubtitle != null &&
+        nextSubtitle != -1) {
+      unawaited(alignSubtitles(automatic: true));
+    }
     final prefs = await SharedPreferences.getInstance();
     if (audioIndex != null) {
       final language = next.audioTracks
@@ -7248,6 +7277,107 @@ class _PlaybackPageState extends State<PlaybackPage> {
     await prefs.setInt('subtitleDelayMs', subtitleDelay);
   }
 
+  Future<void> setAutoSubtitleSync(bool value) async {
+    setState(() => autoSubtitleSync = value);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('autoSubtitleSync', value);
+  }
+
+  /// Compares the subtitle cue starts with the speech found in the audio and
+  /// sets the delay that lines them up. The audio comes from a hidden player
+  /// that writes a WAV file, so it works on Windows, Android, iOS and TV.
+  /// With [automatic] it stays silent and only runs with the saved option on.
+  Future<void> alignSubtitles({bool automatic = false}) async {
+    if (subtitleSyncBusy || !mounted) return;
+    final current = plan;
+    if (current == null ||
+        widget.item.external ||
+        current.method == 'Link' ||
+        current.sourceId.isEmpty ||
+        widget.item.id.isEmpty) {
+      if (!automatic) {
+        setState(
+          () => subtitleSyncStatus =
+              'Allineamento non disponibile per questo titolo.',
+        );
+      }
+      return;
+    }
+    var index = selectedServerSubtitle;
+    if ((index == null || index < 0) && current.subtitleTracks.isNotEmpty) {
+      index =
+          current.subtitleTracks
+              .where((track) => track.external)
+              .firstOrNull
+              ?.index ??
+          current.subtitleTracks.first.index;
+    }
+    setState(() {
+      subtitleSyncBusy = true;
+      subtitleSyncStatus = automatic ? '' : 'Analisi dell\'audio in corso…';
+    });
+    try {
+      var cues = const <SubtitleCue>[];
+      if (index != null && index >= 0) {
+        try {
+          cues = await widget.emby
+              .subtitleVtt(widget.item.id, current.sourceId, index)
+              .timeout(const Duration(seconds: 10));
+        } catch (_) {
+          cues = const [];
+        }
+      }
+      if (cues.length < 4) {
+        if (!automatic && mounted) {
+          setState(
+            () => subtitleSyncStatus =
+                'Serve un sottotitolo di testo di Emby. Scegli una traccia di testo.',
+          );
+        }
+        return;
+      }
+      final speech = await analyzeSpeech(
+        url: current.url,
+        headers: widget.emby.headers,
+      );
+      if (!mounted) return;
+      final result = subtitleOffset(cues.map((cue) => cue.start).toList(), speech);
+      if (result == null) {
+        if (!automatic) {
+          setState(
+            () => subtitleSyncStatus =
+                'Lo scarto non è misurabile. Regola i sottotitoli a mano.',
+          );
+        }
+        return;
+      }
+      final milliseconds = (result.offset * 1000).round();
+      if (milliseconds.abs() < 20) {
+        if (mounted) {
+          setState(
+            () => subtitleSyncStatus = 'I sottotitoli sono già allineati.',
+          );
+        }
+        if (!automatic) showHint('Sottotitoli già allineati');
+      } else {
+        await setSubtitleDelay(milliseconds);
+        final label = '${subtitleDelay > 0 ? '+' : ''}$subtitleDelay ms';
+        if (mounted) {
+          setState(() {
+            subtitleSyncStatus = 'Sottotitoli spostati di $label.';
+          });
+          showHint('Sottotitoli allineati: $label');
+        }
+      }
+    } catch (e) {
+      if (!automatic && mounted) {
+        setState(() => subtitleSyncStatus = 'Allineamento non riuscito: $e');
+      }
+    } finally {
+      if (mounted) setState(() => subtitleSyncBusy = false);
+    }
+  }
+
   Future<void> subtitleSync() async {
     await showDialog<void>(
       context: context,
@@ -7320,6 +7450,34 @@ class _PlaybackPageState extends State<PlaybackPage> {
                       if (value != null && dialogContext.mounted) change(value);
                     },
                     child: const Text('Inserisci valore'),
+                  ),
+                  const SizedBox(height: 8),
+                  TextButton(
+                    onPressed: subtitleSyncBusy
+                        ? null
+                        : () async {
+                            final task = alignSubtitles();
+                            refresh(() {});
+                            await task;
+                            refresh(() {});
+                          },
+                    child: Text(
+                      subtitleSyncBusy
+                          ? 'Analisi in corso…'
+                          : 'Allinea automaticamente',
+                    ),
+                  ),
+                  if (subtitleSyncStatus.isNotEmpty)
+                    Text(
+                      subtitleSyncStatus,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 12.5, color: textMuted),
+                    ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    "Confronta l'inizio delle battute con l'audio dei primi 3 minuti e sposta i sottotitoli dello scarto trovato. Scarica l'audio dal server e funziona con i sottotitoli di testo di Emby.",
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 11.5, color: textMuted),
                   ),
                 ],
               ),
