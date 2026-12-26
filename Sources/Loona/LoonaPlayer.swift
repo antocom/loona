@@ -18,15 +18,20 @@ private final class VideoCanvas: NSView {
 
 private struct VideoSurface: NSViewRepresentable {
     let player: AVPlayer?
+    let fill: Bool
 
     func makeNSView(context: Context) -> NSView {
         let view = VideoCanvas(frame: .zero)
         (view.layer as? AVPlayerLayer)?.player = player
+        (view.layer as? AVPlayerLayer)?.videoGravity = fill ? .resizeAspectFill : .resizeAspect
         return view
     }
 
     func updateNSView(_ view: NSView, context: Context) {
-        if let layer = view.layer as? AVPlayerLayer, layer.player !== player { layer.player = player }
+        if let layer = view.layer as? AVPlayerLayer {
+            if layer.player !== player { layer.player = player }
+            layer.videoGravity = fill ? .resizeAspectFill : .resizeAspect
+        }
     }
 
     static func dismantleNSView(_ view: NSView, coordinator: ()) {
@@ -110,6 +115,7 @@ private struct MoonThumb: View {
 
 private struct MoonSeekBar: View {
     @ObservedObject var store: AppStore
+    let chapters: [MediaChapter]
     @Binding var scrubbing: Bool
     @Binding var scrubTime: Double
     let onReveal: () -> Void
@@ -152,6 +158,14 @@ private struct MoonSeekBar: View {
                         .frame(width: usable * value, height: 4)
                         .padding(.leading, inset)
                         .shadow(color: LoonaStyle.accent.opacity(0.45), radius: 6)
+                }
+                ForEach(chapters) { chapter in
+                    if enabled && chapter.start > 0 && chapter.start < total {
+                        Capsule()
+                            .fill(.white.opacity(0.40))
+                            .frame(width: 2, height: 10)
+                            .position(x: inset + usable * (chapter.start / total), y: barHeight / 2)
+                    }
                 }
                 MoonThumb(active: hovered || scrubbing)
                     .position(x: min(width - inset, max(inset, x)), y: barHeight / 2)
@@ -206,6 +220,7 @@ struct PlayerScreen: View {
     @State private var subtitleSearchVisible = false
     @State private var subtitleSyncVisible = false
     @State private var subtitleStyleVisible = false
+    @State private var experienceVisible = false
     @State private var openMenu: PlayerMenu? = nil
     @State private var hiddenCursor = false
 
@@ -236,7 +251,7 @@ struct PlayerScreen: View {
     var body: some View {
         ZStack {
             Color.black
-            VideoSurface(player: store.player)
+            VideoSurface(player: store.player, fill: store.fillScreen)
                 .onTapGesture { reveal() }
 
             SubtitleOverlay(store: store, controlsVisible: controlsVisible)
@@ -302,6 +317,29 @@ struct PlayerScreen: View {
                 .padding(.bottom, 132)
                 .zIndex(4)
             }
+            if let hint = store.skipHint {
+                Text(hint)
+                    .font(.system(size: 20, weight: .bold))
+                    .padding(.horizontal, 18).padding(.vertical, 10)
+                    .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 14))
+                    .allowsHitTesting(false)
+            }
+            if let action = SmartPlayback.chapterAction(at: store.playbackTime, chapters: store.chapters, autoSkip: store.autoSkip) {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        Button(action.label) {
+                            store.skipChapter(action)
+                            reveal()
+                        }
+                        .buttonStyle(LoonaActionStyle(primary: true))
+                        .padding(.trailing, 24)
+                        .padding(.bottom, controlsVisible ? 132 : 24)
+                    }
+                }
+                .zIndex(3)
+            }
             if subtitleStyleVisible {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack {
@@ -313,6 +351,10 @@ struct PlayerScreen: View {
                 }
                 .padding(24).frame(maxWidth: 440)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+            }
+            if experienceVisible {
+                experiencePanel
+                    .padding(24)
             }
             if subtitleSyncVisible {
                 SubtitleSyncPanel(store: store) {
@@ -343,7 +385,8 @@ struct PlayerScreen: View {
             if hiddenCursor { NSCursor.unhide(); hiddenCursor = false }
         }
         .onExitCommand {
-            if openMenu != nil { openMenu = nil; reveal() }
+            if experienceVisible { experienceVisible = false; reveal() }
+            else if openMenu != nil { openMenu = nil; reveal() }
             else { close() }
         }
         .onDisappear {
@@ -352,7 +395,7 @@ struct PlayerScreen: View {
         .task(id: activity) {
             do { try await Task.sleep(nanoseconds: 3_500_000_000) } catch { return }
             if store.playbackPhase == .playing && !scrubbing && !volumeEditing && openMenu == nil &&
-                !subtitleSearchVisible && !subtitleSyncVisible && !subtitleStyleVisible {
+                !subtitleSearchVisible && !subtitleSyncVisible && !subtitleStyleVisible && !experienceVisible {
                 controlsVisible = false
             }
         }
@@ -514,9 +557,91 @@ struct PlayerScreen: View {
         .shadow(color: LoonaStyle.accent.opacity(0.10), radius: 14)
     }
 
+    private func rateText(_ value: Double) -> String {
+        value == value.rounded() ? "\(Int(value))×" : String(format: "%g×", value)
+    }
+
+    private func diagnosticRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(label)
+                .font(.system(size: 12))
+                .foregroundStyle(LoonaStyle.muted)
+                .frame(width: 104, alignment: .leading)
+            Text(value)
+                .font(.system(size: 12.5))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var experiencePanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Esperienza").font(.title2.bold())
+                Spacer()
+                Button("Chiudi") { experienceVisible = false; reveal() }
+            }
+            Text("Velocità").font(.caption).foregroundStyle(LoonaStyle.muted)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { value in
+                    PlayerPillButton(title: rateText(value), symbol: "speedometer",
+                                     active: abs(store.playbackRate - value) < 0.01) {
+                        store.setPlaybackRate(value)
+                    }
+                }
+            }
+            Text("La voce resta intonata.").font(.caption2).foregroundStyle(LoonaStyle.muted)
+            Toggle("Riempi schermo (taglia bande nere)",
+                   isOn: Binding(get: { store.fillScreen }, set: { store.setFillScreen($0) }))
+            Toggle("Salta sigla, riepilogo e titoli di coda",
+                   isOn: Binding(get: { store.autoSkip }, set: { store.setAutoSkip($0) }))
+            Text("Se c'è una scena dopo i titoli, Loona non salta i titoli.")
+                .font(.caption2).foregroundStyle(LoonaStyle.muted)
+            if !store.chapters.isEmpty {
+                Text("Capitoli").font(.caption).foregroundStyle(LoonaStyle.muted)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(store.chapters) { chapter in
+                            Button {
+                                store.seek(to: chapter.start)
+                                experienceVisible = false
+                                reveal()
+                            } label: {
+                                HStack {
+                                    Text(chapter.name.isEmpty ? "Capitolo" : chapter.name)
+                                        .font(.system(size: 13))
+                                    Spacer()
+                                    Text(timeString(chapter.start))
+                                        .font(.system(size: 12)).foregroundStyle(LoonaStyle.muted)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.vertical, 4)
+                        }
+                    }
+                }
+                .frame(maxHeight: 110)
+            }
+            Divider().overlay(.white.opacity(0.12))
+            Text("Diagnostica").font(.headline)
+            VStack(alignment: .leading, spacing: 4) {
+                diagnosticRow("Origine", store.sourceDescription)
+                diagnosticRow("Risoluzione", store.resolutionDescription)
+                diagnosticRow("Decoder", "Decodifica di sistema AVFoundation.")
+                diagnosticRow("Velocità", rateText(store.playbackRate))
+                diagnosticRow("Schermo", store.fillScreen ? "Riempito, bande nere tagliate" : "Adattato con bande nere")
+                diagnosticRow("Stato", store.playbackPhase == .playing ? "In riproduzione" : "In pausa")
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: 460)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+    }
+
     private var bottomBar: some View {
         VStack(spacing: 12) {
-            MoonSeekBar(store: store, scrubbing: $scrubbing, scrubTime: $scrubTime) { reveal() }
+            MoonSeekBar(store: store, chapters: store.chapters, scrubbing: $scrubbing, scrubTime: $scrubTime) { reveal() }
                 .disabled(store.playbackDuration <= 0)
 
             ZStack {
@@ -541,6 +666,10 @@ struct PlayerScreen: View {
                     }
                     PlayerPillButton(title: "Sottotitoli", symbol: "captions.bubble", active: openMenu == .subtitles) {
                         openMenu = openMenu == .subtitles ? nil : .subtitles
+                        reveal()
+                    }
+                    PlayerPillButton(title: "Esperienza", symbol: "sparkles", active: experienceVisible) {
+                        experienceVisible = true
                         reveal()
                     }
                     PlayerIcon(symbol: "arrow.up.left.and.arrow.down.right", label: "Schermo intero") {

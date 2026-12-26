@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import 'smart_playback.dart';
 
 Map<String, dynamic> object(dynamic value) =>
     value is Map ? Map<String, dynamic>.from(value) : {};
@@ -501,6 +502,37 @@ class EmbyClient {
     throw Exception(
       'Sottotitolo scaricato su Emby ma non ancora disponibile. Riprova.',
     );
+  }
+
+  Future<List<MediaChapter>> chapters(LoonaItem item) async {
+    if (item.external || item.id.isEmpty) return const [];
+    final result = await get('Users/$userId/Items/${item.id}', {
+      'Fields': 'Chapters',
+    });
+    return parseChapters(
+      result['Chapters'],
+      duration: Duration(seconds: item.duration.round()),
+    );
+  }
+
+  /// Downloads a text subtitle as WebVTT, used for the resume context.
+  Future<List<SubtitleCue>> subtitleVtt(
+    String item,
+    String source,
+    int index,
+  ) async {
+    final response = await httpClient
+        .get(
+          endpoint('Videos/$item/$source/Subtitles/$index/Stream.vtt', {
+            'api_key': token,
+          }),
+          headers: headers,
+        )
+        .timeout(const Duration(seconds: 12));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      return const [];
+    }
+    return parseSubtitleCues(response.body);
   }
 
   Future<Uri?> seriesTheme(String id) async {

@@ -211,12 +211,22 @@ final class EmbyService {
             streams.filter { $0.type == type }.compactMap { track in
                 guard let index = track.Index else { return nil }
                 return PlayerTrack(id: index, name: track.name, serverIndex: index,
-                                   textSubtitle: track.isText, isDefault: track.IsDefault == true)
+                                   textSubtitle: track.isText, isDefault: track.IsDefault == true,
+                                   language: track.Language)
             }
         }
         let audio = entries("Audio")
         return TrackOptions(audio: audio, subtitles: entries("Subtitle"),
                             defaultAudio: audio.first(where: { $0.isDefault })?.id ?? audio.first?.id)
+    }
+
+    func chapters(itemID: String, duration: Double) async throws -> [MediaChapter] {
+        let data = try await send(endpoint("Users/\(userID)/Items/\(itemID)", [
+            URLQueryItem(name: "Fields", value: "Chapters")
+        ]))
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let raw = root["Chapters"] as? [[String: Any]] else { return [] }
+        return SmartPlayback.parseChapters(raw, duration: duration)
     }
 
     private func playbackURL(_ value: String) throws -> URL {

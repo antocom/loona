@@ -68,6 +68,20 @@ Il supporto ai formati dipende da AVFoundation e dagli stream offerti dal server
 
 Su Android TV e Fire TV la Home include **Continua a guardare** per riprendere film ed episodi interrotti. Le Preferenze permettono di scegliere menu laterale/superiore, attivare i temi musicali e impostare il limite di streaming TV. La scelta della lingua audio e sottotitoli viene ricordata per le riproduzioni successive; per i sottotitoli sono elencate le tracce testuali esposte da Emby. **Prova transcodifica** richiede al server uno stream più compatibile quando il Direct Play scatta. Prestazioni e audio dei temi dipendono anche da server, rete, tracce disponibili e decoder del dispositivo: la verifica sulla Fire TV resta necessaria.
 
+## Esperienza di riproduzione
+
+Nel player il tasto **Esperienza** (macOS) o l'icona delle impostazioni nella barra in alto (Windows, Android, iOS e TV) apre un pannello unico con le funzioni smart.
+
+- **Memoria intelligente delle tracce**: la lingua audio e dei sottotitoli viene ricordata per singolo titolo, per serie e per genere (per esempio gli anime in giapponese con sottotitoli italiani).
+- **Dove ero rimasto**: la ripresa riavvolge di cinque secondi oppure all'inizio della frase del sottotitolo, per dare contesto senza perdere il punto.
+- **Velocità con voce intonata**: da 0,5× a 2× mantenendo il tono della voce.
+- **Riempi schermo**: taglia le bande nere e usa tutto lo schermo senza distorcere l'immagine.
+- **Timeline e salto intelligente**: i capitoli forniti da Emby appaiono sulla barra di avanzamento. Loona propone e, se attivo, esegue il salto di sigla, riepilogo e titoli di coda. Se dopo i titoli c'è una scena, non salta i titoli ma offre di andare direttamente alla scena.
+- **Diagnostica**: un pannello in parole semplici mostra origine del flusso, decoder usato, risoluzione, codec, buffer e stato. Su Android spiega anche se la GPU non ha aperto il formato e si usa la decodifica software.
+- **Apri link** (Windows, Android, iOS e TV): dal menu è possibile incollare un link video diretto HTTP o HTTPS (per esempio MP4, HLS o WebDAV) e guardarlo con lo stesso player.
+
+Le funzioni di analisi audio (allineamento automatico dei sottotitoli, Dialog Boost, salto dei silenzi), il doppio sottotitolo con traduzione al clic, il Picture-in-Picture evoluto, lo streaming da servizi esterni con estrazione, l'handoff tra dispositivi e i preset di shader con confronto sono pianificati ma non ancora inclusi.
+
 ## Integrazione Radarr e Sonarr
 
 Nelle Preferenze macOS, scheda **Dati**, oppure dal menu cataloghi nella navigazione di Windows, Android e TV, configura indirizzo, chiave API, cartella e profilo qualità. La chiave viene conservata nel portachiavi macOS o nell’archivio sicuro della piattaforma. Nei dettagli di film e serie suggeriti non presenti nella libreria è possibile richiedere l’aggiunta rispettivamente a Radarr o Sonarr e avviare la ricerca automatica. Prima dell’inserimento Loona verifica che il titolo non sia già presente.

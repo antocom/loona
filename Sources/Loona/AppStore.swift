@@ -12,6 +12,7 @@ struct PlayerTrack: Identifiable {
     var serverIndex: Int? = nil
     var textSubtitle = false
     var isDefault = false
+    var language: String? = nil
 }
 
 @MainActor
@@ -40,6 +41,12 @@ final class AppStore: ObservableObject {
     @Published private(set) var externalSubtitleName: String?
     @Published private var externalCues: [SubtitleCue] = []
     @Published private(set) var subtitleDelay = SubtitleTiming.clamp(UserDefaults.standard.integer(forKey: "subtitleDelayMs"))
+    @Published private(set) var playbackRate = UserDefaults.standard.object(forKey: "playbackRate") as? Double ?? 1.0
+    @Published private(set) var fillScreen = UserDefaults.standard.bool(forKey: "playerFillScreen")
+    @Published private(set) var autoSkip = UserDefaults.standard.object(forKey: "autoSkipChapters") as? Bool ?? true
+    @Published private(set) var chapters: [MediaChapter] = []
+    @Published var skipHint: String?
+    private var skippedChapters = Set<Int>()
     @Published private var nativeSubtitleEvents: [(time: Double, text: String)] = []
     private var subtitleOutput: SubtitleOutput?
     @Published var subtitleError: String?
@@ -237,8 +244,33 @@ final class AppStore: ObservableObject {
               audioIndex: Int? = nil, subtitleIndex: Int? = nil, sourceID: String? = nil) async {
         guard !Task.isCancelled else { return }
         stop()
-        selectedServerAudio = audioIndex
-        selectedServerSubtitle = subtitleIndex
+        var chosenAudio = audioIndex
+        var chosenSubtitle = subtitleIndex
+        if item.isRemote, chosenAudio == nil || chosenSubtitle == nil,
+           let key = SmartPlayback.seriesMemoryKey(
+               seriesID: item.seriesID ?? (item.kind == "Series" ? item.id : nil),
+               seriesName: item.seriesName ?? (item.kind == "Series" ? item.title : nil)),
+           let options = try? await emby.trackOptions(item.id) {
+            if chosenAudio == nil,
+               let language = SmartPlayback.rememberedLanguage(seriesKey: key, field: "audio"),
+               let match = options.audio.first(where: {
+                   SmartPlayback.languageMatches(preferred: language, available: $0.language ?? "")
+               }) {
+                chosenAudio = match.serverIndex
+            }
+            if chosenSubtitle == nil,
+               let language = SmartPlayback.rememberedLanguage(seriesKey: key, field: "subtitle") {
+                if language == "__off" {
+                    chosenSubtitle = -1
+                } else if let match = options.subtitles.first(where: {
+                    $0.textSubtitle && SmartPlayback.languageMatches(preferred: language, available: $0.language ?? "")
+                }) {
+                    chosenSubtitle = match.serverIndex
+                }
+            }
+        }
+        selectedServerAudio = chosenAudio
+        selectedServerSubtitle = chosenSubtitle
         let current = UUID()
         generation = current
         playbackAttempt = current
@@ -255,13 +287,14 @@ final class AppStore: ObservableObject {
                 asset = AVURLAsset(url: URL(fileURLWithPath: path))
             } else {
                 let result = try await emby.stream(item, forceTranscode: forceTranscode,
-                                                   audioIndex: audioIndex, subtitleIndex: subtitleIndex, sourceID: sourceID)
+                                                   audioIndex: chosenAudio, subtitleIndex: chosenSubtitle, sourceID: sourceID)
                 remoteStream = result
                 asset = result.asset
             }
             guard generation == current, !Task.isCancelled else { return }
             stream = remoteStream
             let playerItem = AVPlayerItem(asset: asset)
+            playerItem.audioTimePitchAlgorithm = .timeDomain
             if item.isRemote { playerItem.preferredForwardBufferDuration = 15 }
             playerItem.preferredPeakBitRate = 0
             playerItem.preferredMaximumResolution = .zero
@@ -283,8 +316,21 @@ final class AppStore: ObservableObject {
             lastReport = -10
             lastLocalSave = -10
             playbackDuration = Double(item.ticks ?? 0) / 10_000_000
+            chapters = []
+            skippedChapters = []
+            if item.isRemote, let ticks = item.ticks, ticks > 0 {
+                let runtime = Double(ticks) / 10_000_000
+                Task {
+                    if let list = try? await emby.chapters(itemID: item.id, duration: runtime),
+                       !list.isEmpty, generation == current {
+                        chapters = list
+                    }
+                }
+            }
             if let ticks = item.position, ticks > 0, !item.watched {
-                pendingResume = Double(ticks) / 10_000_000
+                let resume = Double(ticks) / 10_000_000
+                let target = SmartPlayback.resumeTarget(resume, cues: []).seconds
+                pendingResume = target > 0 ? target : resume
             }
 
             itemObservation = playerItem.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
@@ -341,7 +387,7 @@ final class AppStore: ObservableObject {
                 let position = pendingResume ?? 0
                 Task { await emby.report("Start", item: item, stream: remoteStream, seconds: position, paused: false) }
             }
-            next.play()
+            next.playImmediately(atRate: Float(playbackRate))
         } catch {
             guard generation == current, !Task.isCancelled else { return }
             playbackError = error.localizedDescription
@@ -376,7 +422,8 @@ final class AppStore: ObservableObject {
                 tracks.filter { $0.type == type }.compactMap { track in
                     guard let index = track.Index else { return nil }
                     let name = track.name.isEmpty ? "\(type) \(index + 1)" : track.name
-                    return PlayerTrack(id: index, name: name, serverIndex: index, textSubtitle: track.isText)
+                    return PlayerTrack(id: index, name: name, serverIndex: index, textSubtitle: track.isText,
+                                   language: track.Language)
                 }
             }
             audioTracks = entries("Audio")
@@ -479,6 +526,9 @@ final class AppStore: ObservableObject {
         if let id = playingItem?.id {
             UserDefaults.standard.set(index, forKey: "audioTrack:\(id)")
         }
+        if let language = audioTracks.first(where: { $0.id == index })?.language {
+            rememberTrack(field: "audio", language: language)
+        }
         if let group = audioGroup, let option = serverAudioOptions[index],
            let item = player?.currentItem {
             item.select(option, in: group)
@@ -498,6 +548,11 @@ final class AppStore: ObservableObject {
     func selectSubtitle(_ index: Int?) {
         if let id = playingItem?.id {
             UserDefaults.standard.set(index ?? -1, forKey: "subtitleTrack:\(id)")
+        }
+        if let index, let language = subtitleTracks.first(where: { $0.id == index })?.language {
+            rememberTrack(field: "subtitle", language: language)
+        } else if index == nil {
+            rememberTrack(field: "subtitle", language: "__off")
         }
         subtitleRequest = UUID()
         subtitleError = nil
@@ -563,11 +618,65 @@ final class AppStore: ObservableObject {
         UserDefaults.standard.set(subtitleDelay, forKey: "subtitleDelayMs")
     }
 
+    private func rememberTrack(field: String, language: String?) {
+        let key = SmartPlayback.seriesMemoryKey(
+            seriesID: playingItem?.seriesID ?? (playingItem?.kind == "Series" ? playingItem?.id : nil),
+            seriesName: playingItem?.seriesName ?? (playingItem?.kind == "Series" ? playingItem?.title : nil))
+        SmartPlayback.rememberLanguage(seriesKey: key, field: field, language: language)
+    }
+
+    func setPlaybackRate(_ value: Double) {
+        playbackRate = min(2, max(0.5, value))
+        UserDefaults.standard.set(playbackRate, forKey: "playbackRate")
+        if playbackPhase == .playing { player?.rate = Float(playbackRate) }
+    }
+
+    func setFillScreen(_ value: Bool) {
+        fillScreen = value
+        UserDefaults.standard.set(value, forKey: "playerFillScreen")
+    }
+
+    func setAutoSkip(_ value: Bool) {
+        autoSkip = value
+        UserDefaults.standard.set(value, forKey: "autoSkipChapters")
+    }
+
+    func skipChapter(_ action: ChapterAction) {
+        skippedChapters.insert(action.chapter.id)
+        seek(to: action.target)
+        skipHint = action.label
+        Task {
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            if skipHint == action.label { skipHint = nil }
+        }
+    }
+
+    var sourceDescription: String {
+        switch stream?.method {
+        case "DirectPlay": return "File originale dal server, nessuna conversione."
+        case "DirectStream": return "Il server rimuxa il file senza ricodificare il video."
+        case "Transcode": return "Il server converte il video in H.264 per questo Mac."
+        default: return playbackSourceID == nil ? "File locale." : "Origine non ancora disponibile."
+        }
+    }
+
+    var resolutionDescription: String {
+        if let size = player?.currentItem?.presentationSize, size.width > 0, size.height > 0 {
+            return "\(Int(size.width))×\(Int(size.height))"
+        }
+        return "Non ancora noto"
+    }
+
     private func tick(_ seconds: Double) {
         guard seconds.isFinite, let player else { return }
         playbackTime = max(0, seconds)
         let duration = player.currentItem?.duration.seconds ?? 0
         if duration.isFinite && duration > 0 { playbackDuration = duration }
+        if autoSkip, !chapters.isEmpty,
+           let action = SmartPlayback.chapterAction(at: playbackTime, chapters: chapters, autoSkip: autoSkip),
+           action.canAutoSkip, action.target > playbackTime, !skippedChapters.contains(action.chapter.id) {
+            skipChapter(action)
+        }
         if stream != nil && (seconds - lastReport >= 10 || seconds < lastReport) {
             lastReport = seconds
             reportProgress()
@@ -601,7 +710,7 @@ final class AppStore: ObservableObject {
             } else {
                 playbackPhase = .loading
             }
-            player.play()
+            player.playImmediately(atRate: Float(playbackRate))
         }
         reportProgress()
     }
@@ -676,6 +785,9 @@ final class AppStore: ObservableObject {
         audioSelection = nil
         subtitleSelection = nil
         canDisableSubtitles = false
+        chapters = []
+        skippedChapters = []
+        skipHint = nil
     }
 }
 
