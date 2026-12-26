@@ -48,6 +48,8 @@ final class AppStore: ObservableObject {
     @Published var skipHint: String?
     @Published var remoteHandoff: HandoffState?
     @Published private(set) var handoffEnabled = UserDefaults.standard.object(forKey: "handoffEnabled") as? Bool ?? true
+    @Published private(set) var videoLook = VideoLook.load()
+    @Published var compareVideoLook = false
     private var lastHandoffPublish: Double = -100
     private var skippedChapters = Set<Int>()
     @Published private var nativeSubtitleEvents: [(time: Double, text: String)] = []
@@ -648,10 +650,18 @@ final class AppStore: ObservableObject {
         UserDefaults.standard.set(value, forKey: "autoSkipChapters")
     }
 
+
     func setHandoffEnabled(_ value: Bool) {
         handoffEnabled = value
         UserDefaults.standard.set(value, forKey: "handoffEnabled")
         if value { publishHandoff() }
+    }
+
+    func setVideoLook(_ id: String) {
+        videoLook = VideoLook.lookup(id)
+        compareVideoLook = false
+        UserDefaults.standard.set(videoLook.id, forKey: "videoLook")
+        SharedSettings.shared.publish()
     }
 
     private func handoffSnapshot(playing: Bool, at seconds: Double) -> HandoffState? {

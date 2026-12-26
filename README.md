@@ -80,8 +80,9 @@ Nel player il tasto **Esperienza** (macOS) o l'icona delle impostazioni nella ba
 - **Diagnostica**: un pannello in parole semplici mostra origine del flusso, decoder usato, risoluzione, codec, buffer e stato. Su Android spiega anche se la GPU non ha aperto il formato e si usa la decodifica software.
 - **Apri link** (Windows, Android, iOS e TV): dal menu è possibile incollare un link video diretto HTTP o HTTPS (per esempio MP4, HLS o WebDAV) e guardarlo con lo stesso player.
 - **Handoff tra dispositivi** (macOS, Windows, Android, iOS e TV): mentre riproduci, Loona salva sul tuo profilo Emby il titolo e il punto di riproduzione. Sull'altro dispositivo, nella Home, compare un avviso con il nome del dispositivo, il titolo e il minuto corrente; **Riprendi qui** apre lo stesso titolo dal punto indicato. L'avviso si può chiudere e scade dopo 12 ore. L'handoff si attiva o disattiva dal pannello **Esperienza** ed è spento per i titoli già finiti o per i link diretti.
+- **Immagine con confronto prima/dopo** (macOS, Windows, Android, iOS e TV): nel pannello **Esperienza** puoi scegliere un preset di colore (Originale, Vivace, Cinema, Notte, Bianco e nero) e attivare **Confronta prima/dopo** per rivedere il video originale senza effetto. La scelta viene salvata nel profilo Emby e passa agli altri dispositivi.
 
-Le funzioni di analisi audio (allineamento automatico dei sottotitoli, Dialog Boost, salto dei silenzi), il doppio sottotitolo con traduzione al clic, il Picture-in-Picture evoluto, lo streaming da servizi esterni con estrazione e i preset di shader con confronto sono pianificati ma non ancora inclusi.
+Le funzioni di analisi audio (allineamento automatico dei sottotitoli, Dialog Boost, salto dei silenzi), il doppio sottotitolo con traduzione al clic, il Picture-in-Picture evoluto e lo streaming da servizi esterni con estrazione sono pianificati ma non ancora inclusi.
 
 ## Integrazione Radarr e Sonarr
 

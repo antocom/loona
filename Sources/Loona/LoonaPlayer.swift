@@ -19,11 +19,24 @@ private final class VideoCanvas: NSView {
 private struct VideoSurface: NSViewRepresentable {
     let player: AVPlayer?
     let fill: Bool
+    let look: VideoLook
+    let compareOriginal: Bool
+
+    private func applyFilters(to layer: CALayer) {
+        let filters = compareOriginal ? [] : look.filters
+        if filters.isEmpty {
+            layer.filters = nil
+        } else {
+            layer.filters = filters
+        }
+        layer.setNeedsDisplay()
+    }
 
     func makeNSView(context: Context) -> NSView {
         let view = VideoCanvas(frame: .zero)
         (view.layer as? AVPlayerLayer)?.player = player
         (view.layer as? AVPlayerLayer)?.videoGravity = fill ? .resizeAspectFill : .resizeAspect
+        if let layer = view.layer { applyFilters(to: layer) }
         return view
     }
 
@@ -32,6 +45,7 @@ private struct VideoSurface: NSViewRepresentable {
             if layer.player !== player { layer.player = player }
             layer.videoGravity = fill ? .resizeAspectFill : .resizeAspect
         }
+        if let layer = view.layer { applyFilters(to: layer) }
     }
 
     static func dismantleNSView(_ view: NSView, coordinator: ()) {
@@ -251,7 +265,8 @@ struct PlayerScreen: View {
     var body: some View {
         ZStack {
             Color.black
-            VideoSurface(player: store.player, fill: store.fillScreen)
+            VideoSurface(player: store.player, fill: store.fillScreen,
+                         look: store.videoLook, compareOriginal: store.compareVideoLook)
                 .onTapGesture { reveal() }
 
             SubtitleOverlay(store: store, controlsVisible: controlsVisible)
@@ -601,6 +616,22 @@ struct PlayerScreen: View {
                    isOn: Binding(get: { store.handoffEnabled }, set: { store.setHandoffEnabled($0) }))
             Text("Salva qui il punto di riproduzione per riprenderlo da un altro Loona.")
                 .font(.caption2).foregroundStyle(LoonaStyle.muted)
+            Text("Immagine").font(.caption).foregroundStyle(LoonaStyle.muted)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                ForEach(VideoLook.all) { look in
+                    PlayerPillButton(title: look.name, symbol: "camera.filters",
+                                     active: store.videoLook.id == look.id) {
+                        store.setVideoLook(look.id)
+                    }
+                }
+            }
+            if !store.videoLook.isDefault {
+                Toggle("Confronta prima/dopo",
+                       isOn: Binding(get: { store.compareVideoLook },
+                                     set: { store.compareVideoLook = $0 }))
+                Text("Mostra il video originale senza effetto.")
+                    .font(.caption2).foregroundStyle(LoonaStyle.muted)
+            }
             if !store.chapters.isEmpty {
                 Text("Capitoli").font(.caption).foregroundStyle(LoonaStyle.muted)
                 ScrollView {
@@ -637,6 +668,7 @@ struct PlayerScreen: View {
                 diagnosticRow("Schermo", store.fillScreen ? "Riempito, bande nere tagliate" : "Adattato con bande nere")
                 diagnosticRow("Stato", store.playbackPhase == .playing ? "In riproduzione" : "In pausa")
                 diagnosticRow("Handoff", store.handoffEnabled ? "Attivo" : "Spento")
+                diagnosticRow("Immagine", store.videoLook.isDefault ? "Originale" : store.videoLook.name)
             }
         }
         .padding(24)

@@ -16,7 +16,8 @@ final class SharedSettings {
         "tmdb.apiKey": "tmdbAPIKey",
         "navigationLayout": "navigationLayout",
         "subtitleColor": "subtitleColor",
-        "subtitleFont": "subtitleFont"
+        "subtitleFont": "subtitleFont",
+        "videoLook": "videoLook"
     ]
 
     private let doublePrefs = ["subtitleSize", "subtitleBackground", "subtitlePosition", "seriesThemeVolume"]

@@ -16,6 +16,7 @@ import 'catalog.dart';
 import 'release_updates.dart';
 import 'subtitle_timing.dart';
 import 'subtitle_appearance.dart';
+import 'video_look.dart';
 import 'smart_playback.dart';
 import 'shared_settings.dart';
 import 'handoff.dart';
@@ -5555,6 +5556,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
   final Set<int> skippedChapters = {};
   final FocusNode experienceFocus = FocusNode(debugLabel: 'Experience');
   SubtitleAppearance subtitleAppearance = const SubtitleAppearance();
+  VideoLook videoLook = VideoLook.standard;
+  bool compareLook = false;
   String handoffDeviceIdValue = '';
   bool handoffEnabled = true;
   int lastHandoffSecond = -100;
@@ -5890,7 +5893,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
       handoffEnabled = prefs.getBool('handoffEnabled') ?? true;
       handoffDeviceIdValue = await handoffDeviceId();
       if (mounted) {
-        setState(() => subtitleAppearance = SubtitleAppearance.load(prefs));
+        setState(() {
+          subtitleAppearance = SubtitleAppearance.load(prefs);
+          videoLook = VideoLook.load(prefs);
+        });
       }
       await configureNative();
       playbackRate = (prefs.getDouble('playbackRate') ?? 1.0)
@@ -6180,6 +6186,17 @@ class _PlaybackPageState extends State<PlaybackPage> {
     await prefs.setBool('autoSkipChapters', value);
   }
 
+  Future<void> setVideoLook(String id) async {
+    final next = VideoLook.lookup(id);
+    setState(() {
+      videoLook = next;
+      compareLook = false;
+    });
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('videoLook', next.id);
+    unawaited(SharedSettings.publish());
+  }
+
   Future<void> toggleHandoff(bool value) async {
     setState(() => handoffEnabled = value);
     final prefs = await SharedPreferences.getInstance();
@@ -6350,6 +6367,37 @@ class _PlaybackPageState extends State<PlaybackPage> {
                           refresh(() {});
                         },
                       ),
+                      const SizedBox(height: 8),
+                      const Text('Immagine'),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          for (final look in VideoLook.all)
+                            ChoiceChip(
+                              label: Text(look.name),
+                              selected: videoLook.id == look.id,
+                              onSelected: (_) {
+                                unawaited(setVideoLook(look.id));
+                                refresh(() {});
+                              },
+                            ),
+                        ],
+                      ),
+                      if (!videoLook.isDefault)
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Confronta prima/dopo'),
+                          subtitle: const Text(
+                            'Mostra il video originale senza effetto',
+                          ),
+                          value: compareLook,
+                          onChanged: (value) {
+                            setState(() => compareLook = value);
+                            refresh(() {});
+                          },
+                        ),
                       const Divider(),
                       if (chapters.isNotEmpty)
                         ListTile(
@@ -7272,14 +7320,21 @@ class _PlaybackPageState extends State<PlaybackPage> {
         body: Stack(
           fit: StackFit.expand,
           children: [
-            Video(
-              key: ValueKey(videoGeneration),
-              controller: video,
-              controls: NoVideoControls,
-              fit: fillScreen ? BoxFit.cover : BoxFit.contain,
-              filterQuality: FilterQuality.low,
-              subtitleViewConfiguration: subtitleAppearance.view(
-                MediaQuery.sizeOf(context).height,
+            ColorFiltered(
+              colorFilter: ColorFilter.matrix(
+                videoLook.isDefault || compareLook
+                    ? videoLookMatrix()
+                    : videoLook.matrix,
+              ),
+              child: Video(
+                key: ValueKey(videoGeneration),
+                controller: video,
+                controls: NoVideoControls,
+                fit: fillScreen ? BoxFit.cover : BoxFit.contain,
+                filterQuality: FilterQuality.low,
+                subtitleViewConfiguration: subtitleAppearance.view(
+                  MediaQuery.sizeOf(context).height,
+                ),
               ),
             ),
             Positioned.fill(

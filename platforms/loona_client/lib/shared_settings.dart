@@ -22,6 +22,7 @@ class SharedSettings {
     'subtitleFont': 'subtitleFont',
     'preferredAudioLanguage': 'preferredAudioLanguage',
     'preferredSubtitleLanguage': 'preferredSubtitleLanguage',
+    'videoLook': 'videoLook',
   };
 
   static const doublePrefs = <String, String>{
