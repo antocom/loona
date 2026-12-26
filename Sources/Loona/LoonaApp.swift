@@ -38,6 +38,9 @@ struct LoonaApp: App {
                 Button("Importa video…") {
                     NotificationCenter.default.post(name: .openLoonaFiles, object: nil)
                 }.keyboardShortcut("i", modifiers: [.command])
+                Button("Apri link…") {
+                    NotificationCenter.default.post(name: .openLoonaLink, object: nil)
+                }.keyboardShortcut("l", modifiers: [.command])
             }
             CommandGroup(replacing: .appSettings) {
                 Button("Preferenze…") {
@@ -57,6 +60,7 @@ extension Notification.Name {
     static let focusLoonaSearch = Notification.Name("LoonaFocusSearch")
     static let openLoonaPreferences = Notification.Name("LoonaOpenPreferences")
     static let openLoonaFiles = Notification.Name("LoonaOpenFiles")
+    static let openLoonaLink = Notification.Name("LoonaOpenLink")
     static let openLoonaWeb = Notification.Name("LoonaOpenWeb")
 }
 
@@ -114,6 +118,7 @@ struct LibraryView: View {
     @State private var search = ""
     @FocusState private var searchFocused: Bool
     @State private var showingPlayer = false
+    @State private var showingLinkSheet = false
     @State private var dismissedHandoff: Date?
     @State private var startingPlayback = false
     @State private var playbackTask: Task<Void, Never>?
@@ -325,6 +330,12 @@ struct LibraryView: View {
         .onReceive(NotificationCenter.default.publisher(for: .focusLoonaSearch)) { _ in searchFocused = true }
         .onReceive(NotificationCenter.default.publisher(for: .openLoonaPreferences)) { _ in showUtility(.preferences) }
         .onReceive(NotificationCenter.default.publisher(for: .openLoonaFiles)) { _ in showUtility(.files) }
+        .onReceive(NotificationCenter.default.publisher(for: .openLoonaLink)) { _ in
+            if !showingPlayer { showingLinkSheet = true }
+        }
+        .sheet(isPresented: $showingLinkSheet) {
+            OpenLinkSheet { url in play(DirectLink.item(for: url)) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .openLoonaWeb)) { note in
             if let url = note.object as? URL { showUtility(.web(url)) }
         }
@@ -380,6 +391,7 @@ struct LibraryView: View {
             Spacer(minLength: 4)
             searchField
             serverButton(compact: true)
+            linkButton
             preferencesButton
             Text("v\(LoonaVersionInfo.current)")
                 .font(.system(size: 10)).foregroundStyle(LoonaStyle.muted)
@@ -409,9 +421,11 @@ struct LibraryView: View {
             Spacer(minLength: 16)
             if layout == .sidebar {
                 serverButton(compact: false).padding(.horizontal, 12)
+                linkButton.padding(.horizontal, 22).padding(.top, 12)
                 preferencesButton.padding(.horizontal, 22).padding(.top, 12)
             } else {
                 serverButton(compact: true).padding(.bottom, 14)
+                linkButton.padding(.bottom, 14)
                 preferencesButton
             }
             Text("v\(LoonaVersionInfo.current)")
@@ -485,6 +499,12 @@ struct LibraryView: View {
             .padding(compact ? 9 : 12)
             .background(LoonaStyle.surface, in: RoundedRectangle(cornerRadius: 11))
         }.buttonStyle(.plain).help("Gestisci server Emby").accessibilityLabel("Gestisci server Emby")
+    }
+
+    private var linkButton: some View {
+        Button { showingLinkSheet = true } label: {
+            Image(systemName: "link").font(.system(size: 17)).foregroundStyle(LoonaStyle.muted)
+        }.buttonStyle(.plain).help("Apri link").accessibilityLabel("Apri link")
     }
 
     private var preferencesButton: some View {
@@ -861,6 +881,58 @@ struct LibraryView: View {
             }
             .padding(.horizontal, 24)
         }
+    }
+}
+
+private struct OpenLinkSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let open: (URL) -> Void
+    @State private var text = ""
+    @State private var error: String?
+    @State private var recent: [String] = DirectLink.recent()
+
+    private func submit(_ value: String) {
+        let input = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = DirectLink.parse(input) else {
+            error = "Inserisci un link HTTP o HTTPS valido."
+            return
+        }
+        recent = DirectLink.remember(input)
+        open(url)
+        dismiss()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Apri link").font(.title2.bold()).foregroundStyle(LoonaStyle.text)
+            Text("Incolla un link video diretto HTTP o HTTPS (per esempio MP4, HLS o WebDAV).")
+                .font(.callout).foregroundStyle(LoonaStyle.muted)
+            TextField("https://esempio/video.mp4", text: $text)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { submit(text) }
+            if let error {
+                Text(error).font(.caption).foregroundStyle(.orange)
+            }
+            if !recent.isEmpty {
+                Text("Link recenti").font(.caption).foregroundStyle(LoonaStyle.muted)
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(recent, id: \.self) { entry in
+                        Button { submit(entry) } label: {
+                            Label(entry, systemImage: "link").lineLimit(1)
+                        }.buttonStyle(.plain).foregroundStyle(LoonaStyle.accent)
+                    }
+                }
+            }
+            HStack {
+                Spacer()
+                Button("Annulla") { dismiss() }.buttonStyle(LoonaActionStyle())
+                Button("Apri") { submit(text) }.buttonStyle(LoonaActionStyle(primary: true))
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(24)
+        .frame(width: 460)
+        .background(LoonaStyle.background)
     }
 }
 

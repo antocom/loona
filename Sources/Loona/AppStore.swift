@@ -294,6 +294,11 @@ final class AppStore: ObservableObject {
                     throw ClientError.message("Il file non è più disponibile: " + path)
                 }
                 asset = AVURLAsset(url: URL(fileURLWithPath: path))
+            } else if let link = item.directURL {
+                guard let url = DirectLink.parse(link) else {
+                    throw ClientError.message("Il link non è un indirizzo HTTP o HTTPS valido.")
+                }
+                asset = AVURLAsset(url: url)
             } else {
                 let result = try await emby.stream(item, forceTranscode: forceTranscode,
                                                    audioIndex: chosenAudio, subtitleIndex: chosenSubtitle, sourceID: sourceID)
@@ -304,7 +309,7 @@ final class AppStore: ObservableObject {
             stream = remoteStream
             let playerItem = AVPlayerItem(asset: asset)
             playerItem.audioTimePitchAlgorithm = .timeDomain
-            if item.isRemote { playerItem.preferredForwardBufferDuration = 15 }
+            if item.isRemote || item.directURL != nil { playerItem.preferredForwardBufferDuration = 15 }
             playerItem.preferredPeakBitRate = 0
             playerItem.preferredMaximumResolution = .zero
             let output = SubtitleOutput { [weak self] time, text in
@@ -712,7 +717,9 @@ final class AppStore: ObservableObject {
         case "DirectPlay": return "File originale dal server, nessuna conversione."
         case "DirectStream": return "Il server rimuxa il file senza ricodificare il video."
         case "Transcode": return "Il server converte il video in H.264 per questo Mac."
-        default: return playbackSourceID == nil ? "File locale." : "Origine non ancora disponibile."
+        default:
+            if playingItem?.directURL != nil { return "Link diretto." }
+            return playbackSourceID == nil ? "File locale." : "Origine non ancora disponibile."
         }
     }
 

@@ -28,7 +28,8 @@ struct MediaItem: Identifiable, Codable, Hashable {
     var logoTag: String? = nil
     var logoItemID: String? = nil
     var backdropItemID: String? = nil
-    var isRemote: Bool { filePath == nil }
+    var directURL: String? = nil
+    var isRemote: Bool { filePath == nil && directURL == nil }
     var isContainer: Bool { isRemote && (kind == "Series" || kind == "Season") }
     var subtitle: String {
         if kind == "Episode" {
