@@ -198,14 +198,30 @@ ThemeData loonaTheme() {
   );
 }
 
-void main() {
+const tvCanvasWidth = 1280.0;
+const tvCanvasHeight = 720.0;
+
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
-  runApp(const LoonaApp());
+  var tv = false;
+  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    try {
+      tv =
+          await const MethodChannel(
+            'com.antocom.loona/device',
+          ).invokeMethod<bool>('isTelevision') ??
+          false;
+    } catch (_) {
+      tv = false;
+    }
+  }
+  runApp(LoonaApp(tv: tv));
 }
 
 class LoonaApp extends StatelessWidget {
-  const LoonaApp({super.key});
+  final bool tv;
+  const LoonaApp({super.key, this.tv = false});
   @override
   Widget build(BuildContext context) => MaterialApp(
     shortcuts: {
@@ -218,6 +234,28 @@ class LoonaApp extends StatelessWidget {
     navigatorObservers: [loonaRoutes],
     debugShowCheckedModeBanner: false,
     theme: loonaTheme(),
+    builder: (context, child) {
+      if (!tv || child == null) return child ?? const SizedBox.shrink();
+      // TV screens report different logical sizes (960x540 on 1080p sets,
+      // 1920x1080 on 4K sets). Always lay out on the same 1280x720 canvas
+      // and scale it uniformly, so every TV gets the same proportions.
+      return ColoredBox(
+        color: ink,
+        child: FittedBox(
+          fit: BoxFit.contain,
+          child: SizedBox(
+            width: tvCanvasWidth,
+            height: tvCanvasHeight,
+            child: MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                size: const Size(tvCanvasWidth, tvCanvasHeight),
+              ),
+              child: child,
+            ),
+          ),
+        ),
+      );
+    },
     home: const LibraryPage(),
   );
 }
@@ -663,6 +701,18 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       } on MissingPluginException {
         // Use the conservative default codecs.
       }
+      try {
+        // Ask the server for sharper backdrops on 4K and 1440p screens.
+        final width =
+            WidgetsBinding.instance.platformDispatcher.views.first.physicalSize.width;
+        emby.backdropImageWidth = width >= 3200
+            ? 3840
+            : width >= 2000
+            ? 2560
+            : 1920;
+      } catch (_) {
+        emby.backdropImageWidth = 1920;
+      }
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     }
     handoffDeviceIdValue = await handoffDeviceId();
@@ -1013,6 +1063,121 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                 child: const Text('Riprendi qui'),
               ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// TV handoff card shown inside the Home list: it never covers the hero
+  /// and its buttons are reachable with the remote through normal traversal.
+  Widget tvHandoffBanner(HandoffState state) {
+    final stamp = state.updatedAt.millisecondsSinceEpoch;
+    final label = [
+      state.title,
+      if (state.subtitle.isNotEmpty) state.subtitle,
+    ].where((part) => part.isNotEmpty).join(' · ');
+    return Container(
+      padding: const EdgeInsets.fromLTRB(18, 14, 14, 12),
+      decoration: BoxDecoration(
+        color: panel,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: accent.withValues(alpha: .35)),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            state.playing
+                ? Icons.cast_connected_rounded
+                : Icons.devices_rounded,
+            color: accent,
+            size: 22,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  state.playing
+                      ? 'In riproduzione su ${state.deviceName}'
+                      : 'In pausa su ${state.deviceName}',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: textMuted,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${handoffClock(state.position)}'
+                  '${state.duration > 0 ? ' / ${handoffClock(state.duration)}' : ''}',
+                  style: const TextStyle(fontSize: 12, color: textMuted),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 14),
+          FocusTile(
+            radius: 10,
+            ringColor: Colors.white,
+            onTap: () => setState(() => dismissedHandoff = stamp),
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: Text(
+                'Chiudi',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: textMuted,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          FocusTile(
+            radius: 10,
+            ringColor: Colors.white,
+            onTap: () => unawaited(resumeHandoff(state)),
+            child: Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 10,
+              ),
+              decoration: BoxDecoration(
+                gradient: accentGradient,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: .35),
+                ),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.play_arrow_rounded, size: 18, color: ink),
+                  SizedBox(width: 4),
+                  Text(
+                    'Riprendi qui',
+                    style: TextStyle(
+                      color: ink,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ],
       ),
@@ -2166,12 +2331,27 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                     ],
                   ),
                 );
+          final handoffVisible =
+              section == 'Home' &&
+              handoff != null &&
+              dismissedHandoff !=
+                  handoff!.updatedAt.millisecondsSinceEpoch;
           final grid = LibraryGrid(
             items: visible,
             title: section,
             emby: emby,
             open: open,
             tv: tv,
+            loading: busy,
+            header: tv && handoffVisible
+                ? Align(
+                    alignment: Alignment.centerLeft,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 760),
+                      child: tvHandoffBanner(handoff!),
+                    ),
+                  )
+                : null,
             continueWatching: section == 'Home' ? continueWatching : const [],
             latestMovies: section == 'Home' ? latestMovies : const [],
             latestSeries: section == 'Home' ? latestSeries : const [],
@@ -2305,21 +2485,6 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                             ),
                           ],
                         ),
-                      ),
-                    ),
-                  ),
-                if (section == 'Home' &&
-                    handoff != null &&
-                    dismissedHandoff !=
-                        handoff!.updatedAt.millisecondsSinceEpoch)
-                  Positioned(
-                    top: topPad + 68,
-                    left: 24,
-                    right: 24,
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 720),
-                        child: handoffBanner(handoff!),
                       ),
                     ),
                   ),
@@ -2854,6 +3019,8 @@ class LibraryGrid extends StatefulWidget {
   final bool tv;
   final List<LoonaItem> continueWatching;
   final List<LoonaItem> latestMovies, latestSeries;
+  final bool loading;
+  final Widget? header;
   const LibraryGrid({
     super.key,
     required this.items,
@@ -2861,6 +3028,8 @@ class LibraryGrid extends StatefulWidget {
     required this.emby,
     required this.open,
     required this.tv,
+    this.loading = false,
+    this.header,
     this.continueWatching = const [],
     this.latestMovies = const [],
     this.latestSeries = const [],
@@ -3240,6 +3409,13 @@ class _LibraryGridState extends State<LibraryGrid> {
     return [
       if (!tv && widget.title == 'Home' && hero != null)
         SliverToBoxAdapter(child: phoneHero(hero)),
+      if (tv && widget.header != null)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(44, 16, 44, 0),
+            child: widget.header,
+          ),
+        ),
       if (widget.continueWatching.isNotEmpty) ...[
         SliverToBoxAdapter(
           child: SectionTitle(
@@ -3277,24 +3453,30 @@ class _LibraryGridState extends State<LibraryGrid> {
         autofocus: tv && widget.continueWatching.isEmpty,
       ),
       ...recentShelf('Ultime serie aggiunte', widget.latestSeries),
-      SliverToBoxAdapter(
-        child: Padding(
-          padding: tv
-              ? const EdgeInsets.fromLTRB(44, 18, 44, 10)
-              : const EdgeInsets.fromLTRB(22, 28, 22, 14),
-          child: Text(
-            widget.title == 'Home' ? 'Esplora la libreria' : widget.title,
-            style: TextStyle(
-              fontSize: tv ? 21 : 26,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -.4,
-              color: textMain,
+      if (widget.items.isEmpty && widget.loading)
+        const SliverFillRemaining(
+          hasScrollBody: false,
+          child: Center(child: CircularProgressIndicator()),
+        )
+      else ...[
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: tv
+                ? const EdgeInsets.fromLTRB(44, 18, 44, 10)
+                : const EdgeInsets.fromLTRB(22, 28, 22, 14),
+            child: Text(
+              widget.title == 'Home' ? 'Esplora la libreria' : widget.title,
+              style: TextStyle(
+                fontSize: tv ? 21 : 26,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -.4,
+                color: textMain,
+              ),
             ),
           ),
         ),
-      ),
-      if (widget.items.isEmpty)
-        const SliverFillRemaining(
+        if (widget.items.isEmpty)
+          const SliverFillRemaining(
           hasScrollBody: false,
           child: Center(
             child: Padding(
@@ -3355,6 +3537,7 @@ class _LibraryGridState extends State<LibraryGrid> {
           ),
         ),
         const SliverToBoxAdapter(child: SizedBox(height: 32)),
+        ],
       ],
     ];
   }
@@ -5033,12 +5216,11 @@ class _DetailPageState extends State<DetailPage>
         _formatDuration(item.duration),
       ...item.genres.take(3),
     ].join(' · ');
-    return Scaffold(
-      body: CustomScrollView(
-        slivers: [
-          SliverToBoxAdapter(
-            child: SizedBox(
-              height: widget.tv ? 470 : 340,
+    final detailBody = CustomScrollView(
+      slivers: [
+        SliverToBoxAdapter(
+          child: SizedBox(
+            height: widget.tv ? 470 : 340,
               child: Stack(
                 fit: StackFit.expand,
                 children: [
@@ -5058,53 +5240,34 @@ class _DetailPageState extends State<DetailPage>
                       ),
                     ),
                   ),
-                  Align(
-                    alignment: Alignment.topLeft,
-                    child: SafeArea(
-                      bottom: false,
-                      child: Padding(
-                        padding: const EdgeInsets.all(14),
-                        child: widget.tv
-                            ? FocusTile(
-                                radius: 999,
-                                ringColor: Colors.white,
-                                focusScale: 1.08,
-                                onTap: () => Navigator.of(context).pop(),
-                                child: Container(
-                                  width: 42,
-                                  height: 42,
-                                  decoration: BoxDecoration(
-                                    color: Colors.black.withValues(alpha: .45),
-                                    shape: BoxShape.circle,
-                                    border: Border.all(color: Colors.white24),
-                                  ),
-                                  child: const Icon(
-                                    Icons.arrow_back_rounded,
-                                    size: 22,
-                                  ),
-                                ),
-                              )
-                            : IconButton(
-                                onPressed: () => Navigator.of(context).pop(),
-                                style: IconButton.styleFrom(
-                                  backgroundColor: Colors.black.withValues(
-                                    alpha: .42,
-                                  ),
-                                  foregroundColor: Colors.white,
-                                  minimumSize: const Size(44, 44),
-                                  shape: const CircleBorder(),
-                                  side: BorderSide(
-                                    color: Colors.white.withValues(alpha: .22),
-                                  ),
-                                ),
-                                icon: const Icon(
-                                  Icons.arrow_back_rounded,
-                                  size: 22,
-                                ),
+                  if (!widget.tv)
+                    Align(
+                      alignment: Alignment.topLeft,
+                      child: SafeArea(
+                        bottom: false,
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: IconButton(
+                            onPressed: () => Navigator.of(context).pop(),
+                            style: IconButton.styleFrom(
+                              backgroundColor: Colors.black.withValues(
+                                alpha: .42,
                               ),
+                              foregroundColor: Colors.white,
+                              minimumSize: const Size(44, 44),
+                              shape: const CircleBorder(),
+                              side: BorderSide(
+                                color: Colors.white.withValues(alpha: .22),
+                              ),
+                            ),
+                            icon: const Icon(
+                              Icons.arrow_back_rounded,
+                              size: 22,
+                            ),
+                          ),
+                        ),
                       ),
                     ),
-                  ),
                   if (logo != null || externalLogo != null)
                     Align(
                       alignment: Alignment.bottomLeft,
@@ -5511,8 +5674,46 @@ class _DetailPageState extends State<DetailPage>
               ),
             ),
           ),
-        ],
-      ),
+      ],
+    );
+    return Scaffold(
+      body: widget.tv
+          ? Stack(
+              children: [
+                detailBody,
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  child: SafeArea(
+                    bottom: false,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(22, 18, 0, 0),
+                      child: FocusTile(
+                        radius: 999,
+                        ringColor: Colors.white,
+                        focusScale: 1.08,
+                        onTap: () => Navigator.of(context).pop(),
+                        child: Container(
+                          width: 44,
+                          height: 44,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: .52),
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Colors.white24),
+                          ),
+                          child: const Icon(
+                            Icons.arrow_back_rounded,
+                            size: 22,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            )
+          : detailBody,
     );
   }
 }

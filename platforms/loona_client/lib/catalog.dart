@@ -263,6 +263,7 @@ class EmbyClient {
   EmbyClient({http.Client? client}) : httpClient = client ?? http.Client();
   Uri? base;
   String tvVideoCodecs = 'h264', tvAudioCodecs = 'aac';
+  int backdropImageWidth = 1920;
   String token = '', userId = '';
   final String deviceId = 'loona-cross-platform';
 
@@ -277,7 +278,7 @@ class EmbyClient {
 
   Map<String, String> get headers => {
     'X-Emby-Authorization':
-        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.8.7"',
+        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.8.8"',
     if (token.isNotEmpty) 'X-Emby-Token': token,
   };
 
@@ -412,7 +413,7 @@ class EmbyClient {
     if (base == null || id.isEmpty) return null;
     return endpoint(
       'Items/$id/Images/${kind == 'Backdrop' ? 'Backdrop/0' : kind}',
-      {'maxWidth': kind == 'Backdrop' ? '1920' : '700'},
+      {'maxWidth': kind == 'Backdrop' ? '$backdropImageWidth' : '700'},
     );
   }
 
