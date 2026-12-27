@@ -5726,19 +5726,22 @@ class _PlaybackPageState extends State<PlaybackPage> {
     bool primary = false,
   }) {
     if (!widget.tv) {
+      final size = primary ? 60.0 : 46.0;
       return IconButton(
         tooltip: label,
         onPressed: action,
-        icon: Icon(icon, size: 25),
+        icon: Icon(icon, size: primary ? 30 : 22),
         style: IconButton.styleFrom(
           backgroundColor: primary
               ? accent
-              : Colors.white.withValues(alpha: .09),
+              : Colors.black.withValues(alpha: .34),
           foregroundColor: primary ? ink : Colors.white,
-          minimumSize: const Size(48, 48),
+          minimumSize: Size(size, size),
+          maximumSize: Size(size, size),
           padding: EdgeInsets.zero,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
+          shape: const CircleBorder(),
+          side: BorderSide(
+            color: Colors.white.withValues(alpha: primary ? .45 : .16),
           ),
         ),
       );
@@ -7721,6 +7724,16 @@ class _PlaybackPageState extends State<PlaybackPage> {
   Widget build(BuildContext context) {
     final logo = widget.emby.image(widget.item, 'Logo');
     final headers = widget.item.external ? null : widget.emby.headers;
+    // viewPadding keeps the camera cutout inset even while the system bars
+    // are hidden by the immersive player.
+    final viewPadding = MediaQuery.viewPaddingOf(context);
+    final safePadding = MediaQuery.paddingOf(context);
+    final edge = EdgeInsets.fromLTRB(
+      math.max(viewPadding.left, safePadding.left),
+      math.max(viewPadding.top, safePadding.top),
+      math.max(viewPadding.right, safePadding.right),
+      math.max(viewPadding.bottom, safePadding.bottom),
+    );
     final screen = Focus(
       focusNode: rootFocus,
       autofocus: true,
@@ -7795,8 +7808,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
                   );
                   if (action == null) return const SizedBox.shrink();
                   return Positioned(
-                    right: 20,
-                    bottom: controls ? 196 : 36,
+                    right: 20 + edge.right,
+                    bottom:
+                        (controls ? (widget.tv ? 196 : 222) : 36) + edge.bottom,
                     child: FocusTile(
                       focusNode: skipFocus,
                       radius: 999,
@@ -7927,75 +7941,166 @@ class _PlaybackPageState extends State<PlaybackPage> {
               ),
               child: !(controls || error.isNotEmpty)
                   ? const SizedBox.shrink(key: ValueKey('playerHidden'))
-                  : SafeArea(
+                  : Stack(
                       key: const ValueKey('playerControls'),
-                      child: Column(
-                        children: [
-                          Container(
-                            decoration: const BoxDecoration(
-                              gradient: LinearGradient(
-                                begin: Alignment.topCenter,
-                                end: Alignment.bottomCenter,
-                                colors: [
-                                  Color(0xdd000000),
-                                  Color(0x66000000),
-                                  Colors.transparent,
-                                ],
-                                stops: [0, .55, 1],
+                      fit: StackFit.expand,
+                      children: [
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: ColoredBox(
+                              color: Colors.black.withValues(alpha: .24),
+                            ),
+                          ),
+                        ),
+                        Positioned(
+                          top: 0,
+                          left: 0,
+                          right: 0,
+                          height: 128 + edge.top,
+                          child: const IgnorePointer(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [
+                                    Color(0xe6000000),
+                                    Color(0x88000000),
+                                    Colors.transparent,
+                                  ],
+                                  stops: [0, .5, 1],
+                                ),
                               ),
                             ),
-                            padding: widget.tv
-                                ? const EdgeInsets.fromLTRB(20, 12, 24, 34)
-                                : const EdgeInsets.fromLTRB(8, 6, 16, 22),
-                            child: Row(
-                              children: [
-                                if (widget.tv)
-                                  FocusTile(
-                                    focusNode: backFocus,
-                                    radius: 999,
-                                    ringColor: Colors.white,
-                                    focusScale: 1.08,
-                                    onTap: () => Navigator.pop(context),
-                                    child: Container(
-                                      padding: const EdgeInsets.all(11),
-                                      decoration: BoxDecoration(
-                                        shape: BoxShape.circle,
-                                        color: Colors.white.withValues(
-                                          alpha: .08,
+                          ),
+                        ),
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: 0,
+                          height: 236 + edge.bottom,
+                          child: const IgnorePointer(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.bottomCenter,
+                                  end: Alignment.topCenter,
+                                  colors: [
+                                    Color(0xf5000000),
+                                    Color(0xa6000000),
+                                    Colors.transparent,
+                                  ],
+                                  stops: [0, .55, 1],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        Padding(
+                          padding: edge,
+                          child: Column(
+                            children: [
+                              Container(
+                                decoration: const BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    colors: [
+                                      Color(0xdd000000),
+                                      Color(0x66000000),
+                                      Colors.transparent,
+                                    ],
+                                    stops: [0, .55, 1],
+                                  ),
+                                ),
+                                padding: widget.tv
+                                    ? const EdgeInsets.fromLTRB(20, 12, 24, 34)
+                                    : const EdgeInsets.fromLTRB(8, 6, 16, 22),
+                                child: Row(
+                                  children: [
+                                    if (widget.tv)
+                                      FocusTile(
+                                        focusNode: backFocus,
+                                        radius: 999,
+                                        ringColor: Colors.white,
+                                        focusScale: 1.08,
+                                        onTap: () => Navigator.pop(context),
+                                        child: Container(
+                                          padding: const EdgeInsets.all(11),
+                                          decoration: BoxDecoration(
+                                            shape: BoxShape.circle,
+                                            color: Colors.white.withValues(
+                                              alpha: .08,
+                                            ),
+                                            border: Border.all(
+                                              color: Colors.white.withValues(
+                                                alpha: .12,
+                                              ),
+                                            ),
+                                          ),
+                                          child: const Icon(
+                                            Icons.arrow_back_rounded,
+                                            size: 24,
+                                          ),
                                         ),
-                                        border: Border.all(
-                                          color: Colors.white.withValues(
-                                            alpha: .12,
+                                      )
+                                    else
+                                      IconButton(
+                                        tooltip: 'Indietro',
+                                        onPressed: () => Navigator.pop(context),
+                                        icon: const Icon(
+                                          Icons.arrow_back_rounded,
+                                          size: 24,
+                                        ),
+                                        style: IconButton.styleFrom(
+                                          backgroundColor: Colors.black
+                                              .withValues(alpha: .34),
+                                          foregroundColor: Colors.white,
+                                          minimumSize: const Size(46, 46),
+                                          maximumSize: const Size(46, 46),
+                                          padding: EdgeInsets.zero,
+                                          shape: const CircleBorder(),
+                                          side: BorderSide(
+                                            color: Colors.white.withValues(
+                                              alpha: .16,
+                                            ),
                                           ),
                                         ),
                                       ),
-                                      child: const Icon(
-                                        Icons.arrow_back_rounded,
-                                        size: 24,
-                                      ),
-                                    ),
-                                  )
-                                else
-                                  IconButton(
-                                    onPressed: () => Navigator.pop(context),
-                                    icon: const Icon(Icons.arrow_back_rounded),
-                                  ),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: Row(
-                                    mainAxisAlignment:
-                                        MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      if (logo != null)
-                                        Flexible(
-                                          child: SizedBox(
-                                            height: 40,
-                                            child: Artwork(
-                                              url: logo,
-                                              headers: headers,
-                                              fit: BoxFit.contain,
-                                              alignment: Alignment.centerLeft,
-                                              fallback: Text(
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.spaceBetween,
+                                        children: [
+                                          if (logo != null)
+                                            Flexible(
+                                              child: SizedBox(
+                                                height: 40,
+                                                child: Artwork(
+                                                  url: logo,
+                                                  headers: headers,
+                                                  fit: BoxFit.contain,
+                                                  alignment:
+                                                      Alignment.centerLeft,
+                                                  fallback: Text(
+                                                    widget.item.title,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: const TextStyle(
+                                                      fontSize: 20,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      letterSpacing: -.2,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            )
+                                          else
+                                            Expanded(
+                                              child: Text(
                                                 widget.item.title,
                                                 maxLines: 1,
                                                 overflow: TextOverflow.ellipsis,
@@ -8006,291 +8111,391 @@ class _PlaybackPageState extends State<PlaybackPage> {
                                                 ),
                                               ),
                                             ),
+                                          const SizedBox(width: 10),
+                                          controlButton(
+                                            Icons.tune_rounded,
+                                            'Esperienza',
+                                            experienceDialog,
+                                            focusNode: experienceFocus,
                                           ),
-                                        )
-                                      else
-                                        Expanded(
-                                          child: Text(
-                                            widget.item.title,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                              fontSize: 20,
-                                              fontWeight: FontWeight.w700,
-                                              letterSpacing: -.2,
-                                            ),
-                                          ),
-                                        ),
-                                      const SizedBox(width: 10),
-                                      controlButton(
-                                        Icons.tune_rounded,
-                                        'Esperienza',
-                                        experienceDialog,
-                                        focusNode: experienceFocus,
-                                      ),
-                                      const SizedBox(width: 4),
-                                      Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Image.asset(
-                                            'assets/branding/loona-icon.png',
-                                            width: 28,
-                                            height: 28,
-                                          ),
-                                          const SizedBox(width: 8),
-                                          const Text(
-                                            'Loona',
-                                            style: TextStyle(
-                                              fontSize: 17,
-                                              fontWeight: FontWeight.w700,
-                                            ),
+                                          const SizedBox(width: 4),
+                                          Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Image.asset(
+                                                'assets/branding/loona-icon.png',
+                                                width: 28,
+                                                height: 28,
+                                              ),
+                                              const SizedBox(width: 8),
+                                              const Text(
+                                                'Loona',
+                                                style: TextStyle(
+                                                  fontSize: 17,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                            ],
                                           ),
                                         ],
                                       ),
-                                    ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const Spacer(),
+                              if (error.isNotEmpty)
+                                Container(
+                                  margin: const EdgeInsets.symmetric(
+                                    horizontal: 24,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 20,
+                                    vertical: 14,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: surface.withValues(alpha: .92),
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(color: line),
+                                  ),
+                                  child: Text(
+                                    error,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 15,
+                                    ),
                                   ),
                                 ),
-                              ],
-                            ),
-                          ),
-                          const Spacer(),
-                          if (error.isNotEmpty)
-                            Container(
-                              margin: const EdgeInsets.symmetric(
-                                horizontal: 24,
-                              ),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 20,
-                                vertical: 14,
-                              ),
-                              decoration: BoxDecoration(
-                                color: surface.withValues(alpha: .92),
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(color: line),
-                              ),
-                              child: Text(
-                                error,
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 15,
+                              Container(
+                                decoration: const BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.bottomCenter,
+                                    end: Alignment.topCenter,
+                                    colors: [
+                                      Color(0xf0000000),
+                                      Color(0x99000000),
+                                      Colors.transparent,
+                                    ],
+                                    stops: [0, .55, 1],
+                                  ),
                                 ),
-                              ),
-                            ),
-                          Container(
-                            decoration: const BoxDecoration(
-                              gradient: LinearGradient(
-                                begin: Alignment.bottomCenter,
-                                end: Alignment.topCenter,
-                                colors: [
-                                  Color(0xf0000000),
-                                  Color(0x99000000),
-                                  Colors.transparent,
-                                ],
-                                stops: [0, .55, 1],
-                              ),
-                            ),
-                            padding: EdgeInsets.fromLTRB(
-                              widget.tv ? 36 : 24,
-                              widget.tv ? 64 : 44,
-                              widget.tv ? 36 : 24,
-                              widget.tv ? 20 : 12,
-                            ),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                ListenableBuilder(
-                                  listenable: Listenable.merge([
-                                    playhead,
-                                    length,
-                                  ]),
-                                  builder: (context, _) {
-                                    final fallback = Duration(
-                                      seconds: widget.item.duration.round(),
-                                    );
-                                    final total = length.value > Duration.zero
-                                        ? length.value
-                                        : fallback;
-                                    final current =
-                                        total > Duration.zero &&
-                                            playhead.value > total
-                                        ? total
-                                        : playhead.value;
-                                    return Column(
-                                      children: [
-                                        Focus(
-                                          focusNode: widget.tv
-                                              ? seekFocus
-                                              : null,
-                                          canRequestFocus: widget.tv,
-                                          onFocusChange: (focused) {
-                                            if (widget.tv) {
-                                              setState(
-                                                () => seekFocused = focused,
-                                              );
-                                            }
-                                          },
-                                          onKeyEvent: (node, event) {
-                                            if (!widget.tv ||
-                                                event is! KeyDownEvent) {
-                                              return KeyEventResult.ignored;
-                                            }
-                                            if (event.logicalKey ==
-                                                LogicalKeyboardKey.arrowLeft) {
-                                              seekTo(
-                                                position -
-                                                    const Duration(seconds: 10),
-                                              );
-                                              return KeyEventResult.handled;
-                                            }
-                                            if (event.logicalKey ==
-                                                LogicalKeyboardKey.arrowRight) {
-                                              seekTo(
-                                                position +
-                                                    const Duration(seconds: 10),
-                                              );
-                                              return KeyEventResult.handled;
-                                            }
-                                            return KeyEventResult.ignored;
-                                          },
-                                          child: LoonaSeekBar(
-                                            position: playhead,
-                                            duration: length,
-                                            fallbackDuration: fallback,
-                                            onSeek: seekTo,
-                                            focused: widget.tv && seekFocused,
-                                            markers: [
-                                              for (final chapter in chapters)
-                                                if (total.inMilliseconds > 0)
-                                                  chapter.start.inMilliseconds /
-                                                      total.inMilliseconds,
-                                            ],
-                                          ),
-                                        ),
-                                        Padding(
-                                          padding: EdgeInsets.symmetric(
-                                            horizontal: widget.tv ? 16 : 8,
-                                            vertical: widget.tv ? 2 : 0,
-                                          ),
-                                          child: Row(
-                                            mainAxisAlignment:
-                                                MainAxisAlignment.spaceBetween,
-                                            children: [
-                                              Text(
-                                                clock(current),
-                                                style: widget.tv
-                                                    ? timeStyle.copyWith(
-                                                        fontSize: 15,
-                                                        color: Colors.white,
-                                                      )
-                                                    : timeStyle,
-                                              ),
-                                              Text(
-                                                clock(total),
-                                                style: widget.tv
-                                                    ? timeStyle.copyWith(
-                                                        fontSize: 15,
-                                                        color: Colors.white
-                                                            .withValues(
-                                                              alpha: .6,
-                                                            ),
-                                                      )
-                                                    : timeStyle,
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ],
-                                    );
-                                  },
+                                padding: EdgeInsets.fromLTRB(
+                                  widget.tv ? 36 : 24,
+                                  widget.tv ? 64 : 32,
+                                  widget.tv ? 36 : 24,
+                                  widget.tv ? 20 : 16,
                                 ),
-                                const SizedBox(height: 10),
-                                SizedBox(
-                                  height: widget.tv ? 54 : 52,
-                                  child: Stack(
-                                    alignment: Alignment.center,
-                                    children: [
-                                      Align(
-                                        alignment: Alignment.centerRight,
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    ListenableBuilder(
+                                      listenable: Listenable.merge([
+                                        playhead,
+                                        length,
+                                      ]),
+                                      builder: (context, _) {
+                                        final fallback = Duration(
+                                          seconds: widget.item.duration.round(),
+                                        );
+                                        final total =
+                                            length.value > Duration.zero
+                                            ? length.value
+                                            : fallback;
+                                        final current =
+                                            total > Duration.zero &&
+                                                playhead.value > total
+                                            ? total
+                                            : playhead.value;
+                                        return Column(
                                           children: [
-                                            controlButton(
-                                              Icons.audiotrack_rounded,
-                                              'Audio',
-                                              () => tracks(true),
-                                              focusNode: audioFocus,
-                                            ),
-                                            const SizedBox(width: 6),
-                                            controlButton(
-                                              Icons.subtitles_rounded,
-                                              'Sottotitoli',
-                                              () => tracks(false),
-                                              focusNode: subtitleFocus,
-                                            ),
-                                            const SizedBox(width: 6),
-                                            controlButton(
-                                              Icons.high_quality_rounded,
-                                              'Qualità',
-                                              qualityDialog,
-                                              focusNode: qualityFocus,
-                                            ),
-                                            if (!widget.tv &&
-                                                CastController
-                                                    .instance
-                                                    .available) ...[
-                                              const SizedBox(width: 6),
-                                              controlButton(
-                                                Icons.cast_rounded,
-                                                'Trasmetti',
-                                                _castFromPlayer,
+                                            Focus(
+                                              focusNode: widget.tv
+                                                  ? seekFocus
+                                                  : null,
+                                              canRequestFocus: widget.tv,
+                                              onFocusChange: (focused) {
+                                                if (widget.tv) {
+                                                  setState(
+                                                    () => seekFocused = focused,
+                                                  );
+                                                }
+                                              },
+                                              onKeyEvent: (node, event) {
+                                                if (!widget.tv ||
+                                                    event is! KeyDownEvent) {
+                                                  return KeyEventResult.ignored;
+                                                }
+                                                if (event.logicalKey ==
+                                                    LogicalKeyboardKey
+                                                        .arrowLeft) {
+                                                  seekTo(
+                                                    position -
+                                                        const Duration(
+                                                          seconds: 10,
+                                                        ),
+                                                  );
+                                                  return KeyEventResult.handled;
+                                                }
+                                                if (event.logicalKey ==
+                                                    LogicalKeyboardKey
+                                                        .arrowRight) {
+                                                  seekTo(
+                                                    position +
+                                                        const Duration(
+                                                          seconds: 10,
+                                                        ),
+                                                  );
+                                                  return KeyEventResult.handled;
+                                                }
+                                                return KeyEventResult.ignored;
+                                              },
+                                              child: LoonaSeekBar(
+                                                position: playhead,
+                                                duration: length,
+                                                fallbackDuration: fallback,
+                                                onSeek: seekTo,
+                                                focused:
+                                                    widget.tv && seekFocused,
+                                                markers: [
+                                                  for (final chapter
+                                                      in chapters)
+                                                    if (total.inMilliseconds >
+                                                        0)
+                                                      chapter
+                                                              .start
+                                                              .inMilliseconds /
+                                                          total.inMilliseconds,
+                                                ],
                                               ),
-                                            ],
+                                            ),
+                                            Padding(
+                                              padding: EdgeInsets.symmetric(
+                                                horizontal: widget.tv ? 16 : 8,
+                                                vertical: widget.tv ? 2 : 0,
+                                              ),
+                                              child: Row(
+                                                mainAxisAlignment:
+                                                    MainAxisAlignment
+                                                        .spaceBetween,
+                                                children: [
+                                                  Text(
+                                                    clock(current),
+                                                    style: widget.tv
+                                                        ? timeStyle.copyWith(
+                                                            fontSize: 15,
+                                                            color: Colors.white,
+                                                          )
+                                                        : timeStyle,
+                                                  ),
+                                                  Text(
+                                                    clock(total),
+                                                    style: widget.tv
+                                                        ? timeStyle.copyWith(
+                                                            fontSize: 15,
+                                                            color: Colors.white
+                                                                .withValues(
+                                                                  alpha: .6,
+                                                                ),
+                                                          )
+                                                        : timeStyle,
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
+                                        );
+                                      },
+                                    ),
+                                    const SizedBox(height: 10),
+                                    if (widget.tv)
+                                      SizedBox(
+                                        height: 54,
+                                        child: Stack(
+                                          alignment: Alignment.center,
+                                          children: [
+                                            Align(
+                                              alignment: Alignment.centerRight,
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  controlButton(
+                                                    Icons.audiotrack_rounded,
+                                                    'Audio',
+                                                    () => tracks(true),
+                                                    focusNode: audioFocus,
+                                                  ),
+                                                  const SizedBox(width: 6),
+                                                  controlButton(
+                                                    Icons.subtitles_rounded,
+                                                    'Sottotitoli',
+                                                    () => tracks(false),
+                                                    focusNode: subtitleFocus,
+                                                  ),
+                                                  const SizedBox(width: 6),
+                                                  controlButton(
+                                                    Icons.high_quality_rounded,
+                                                    'Qualità',
+                                                    qualityDialog,
+                                                    focusNode: qualityFocus,
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                controlButton(
+                                                  Icons.replay_10_rounded,
+                                                  'Indietro 10 s',
+                                                  () => seekTo(
+                                                    position -
+                                                        const Duration(
+                                                          seconds: 10,
+                                                        ),
+                                                  ),
+                                                  focusNode: rewindFocus,
+                                                ),
+                                                const SizedBox(width: 6),
+                                                controlButton(
+                                                  isPlaying
+                                                      ? Icons.pause_rounded
+                                                      : Icons
+                                                            .play_arrow_rounded,
+                                                  isPlaying
+                                                      ? 'Pausa'
+                                                      : 'Riproduci',
+                                                  togglePlay,
+                                                  focusNode: playFocus,
+                                                  primary: true,
+                                                ),
+                                                const SizedBox(width: 6),
+                                                controlButton(
+                                                  Icons.forward_10_rounded,
+                                                  'Avanti 10 s',
+                                                  () => seekTo(
+                                                    position +
+                                                        const Duration(
+                                                          seconds: 10,
+                                                        ),
+                                                  ),
+                                                  focusNode: forwardFocus,
+                                                ),
+                                              ],
+                                            ),
                                           ],
                                         ),
-                                      ),
-                                      Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          controlButton(
-                                            Icons.replay_10_rounded,
-                                            'Indietro 10 s',
-                                            () => seekTo(
-                                              position -
-                                                  const Duration(seconds: 10),
+                                      )
+                                    else
+                                      LayoutBuilder(
+                                        builder: (context, constraints) {
+                                          final transport = Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              controlButton(
+                                                Icons.replay_10_rounded,
+                                                'Indietro 10 s',
+                                                () => seekTo(
+                                                  position -
+                                                      const Duration(
+                                                        seconds: 10,
+                                                      ),
+                                                ),
+                                              ),
+                                              const SizedBox(width: 16),
+                                              controlButton(
+                                                isPlaying
+                                                    ? Icons.pause_rounded
+                                                    : Icons.play_arrow_rounded,
+                                                isPlaying
+                                                    ? 'Pausa'
+                                                    : 'Riproduci',
+                                                togglePlay,
+                                                primary: true,
+                                              ),
+                                              const SizedBox(width: 16),
+                                              controlButton(
+                                                Icons.forward_10_rounded,
+                                                'Avanti 10 s',
+                                                () => seekTo(
+                                                  position +
+                                                      const Duration(
+                                                        seconds: 10,
+                                                      ),
+                                                ),
+                                              ),
+                                            ],
+                                          );
+                                          final tools = Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              controlButton(
+                                                Icons.audiotrack_rounded,
+                                                'Audio',
+                                                () => tracks(true),
+                                              ),
+                                              const SizedBox(width: 10),
+                                              controlButton(
+                                                Icons.subtitles_rounded,
+                                                'Sottotitoli',
+                                                () => tracks(false),
+                                              ),
+                                              const SizedBox(width: 10),
+                                              controlButton(
+                                                Icons.high_quality_rounded,
+                                                'Qualità',
+                                                qualityDialog,
+                                              ),
+                                              if (CastController
+                                                  .instance
+                                                  .available) ...[
+                                                const SizedBox(width: 10),
+                                                controlButton(
+                                                  Icons.cast_rounded,
+                                                  'Trasmetti',
+                                                  _castFromPlayer,
+                                                ),
+                                              ],
+                                            ],
+                                          );
+                                          if (constraints.maxWidth >= 680) {
+                                            return SizedBox(
+                                              height: 62,
+                                              child: Stack(
+                                                alignment: Alignment.center,
+                                                children: [
+                                                  transport,
+                                                  Align(
+                                                    alignment:
+                                                        Alignment.centerRight,
+                                                    child: tools,
+                                                  ),
+                                                ],
+                                              ),
+                                            );
+                                          }
+                                          return Padding(
+                                            padding: const EdgeInsets.only(
+                                              top: 6,
                                             ),
-                                            focusNode: rewindFocus,
-                                          ),
-                                          const SizedBox(width: 6),
-                                          controlButton(
-                                            isPlaying
-                                                ? Icons.pause_rounded
-                                                : Icons.play_arrow_rounded,
-                                            isPlaying ? 'Pausa' : 'Riproduci',
-                                            togglePlay,
-                                            focusNode: playFocus,
-                                            primary: true,
-                                          ),
-                                          const SizedBox(width: 6),
-                                          controlButton(
-                                            Icons.forward_10_rounded,
-                                            'Avanti 10 s',
-                                            () => seekTo(
-                                              position +
-                                                  const Duration(seconds: 10),
+                                            child: Column(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                transport,
+                                                const SizedBox(height: 14),
+                                                tools,
+                                              ],
                                             ),
-                                            focusNode: forwardFocus,
-                                          ),
-                                        ],
+                                          );
+                                        },
                                       ),
-                                    ],
-                                  ),
+                                  ],
                                 ),
-                              ],
-                            ),
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
             ),
           ],
