@@ -367,27 +367,33 @@ struct LibraryView: View {
         HStack(spacing: 12) {
             HStack(spacing: 9) {
                 LoonaMark(size: 32)
-                Text("Loona").font(.system(size: 23, weight: .bold)).foregroundStyle(LoonaStyle.text)
+                Text("Loona").font(.system(size: 23, weight: .heavy))
+                    .foregroundStyle(LoonaStyle.wordmarkGradient)
             }
             .padding(.trailing, 10)
-            ForEach(LibrarySection.browse) { entry in
-                Button { go(entry) } label: {
-                    Text(entry.rawValue).font(.system(size: 15, weight: section == entry ? .semibold : .medium))
-                        .foregroundStyle(section == entry ? LoonaStyle.text : LoonaStyle.muted)
-                        .padding(.vertical, 15)
-                        .overlay(alignment: .bottom) {
-                            if section == entry { Capsule().fill(LoonaStyle.accent).frame(height: 3) }
-                        }
-                }.buttonStyle(.plain)
-            }
-            Menu {
-                ForEach(LibrarySection.activity) { entry in
-                    Button { go(entry) } label: { Label(entry.rawValue, systemImage: entry.icon) }
+            HStack(spacing: 4) {
+                ForEach(LibrarySection.browse) { entry in
+                    Button { go(entry) } label: {
+                        Text(entry.rawValue).font(.system(size: 14.5, weight: section == entry ? .bold : .medium))
+                            .foregroundStyle(section == entry ? LoonaStyle.text : LoonaStyle.muted)
+                            .padding(.horizontal, 15).padding(.vertical, 9)
+                            .background(section == entry
+                                        ? AnyShapeStyle(LinearGradient(colors: [LoonaStyle.accent.opacity(0.30), LoonaStyle.accent.opacity(0.08)], startPoint: .top, endPoint: .bottom))
+                                        : AnyShapeStyle(Color.clear), in: Capsule())
+                            .overlay(Capsule().strokeBorder(section == entry ? LoonaStyle.accent.opacity(0.45) : .clear))
+                            .shadow(color: section == entry ? LoonaStyle.accent.opacity(0.25) : .clear, radius: 12, x: 0, y: 4)
+                    }.buttonStyle(.plain)
                 }
-            } label: {
-                Text("Attività").font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(LibrarySection.activity.contains(section) ? LoonaStyle.accent : LoonaStyle.muted)
-            }.menuStyle(.borderlessButton).fixedSize()
+                Menu {
+                    ForEach(LibrarySection.activity) { entry in
+                        Button { go(entry) } label: { Label(entry.rawValue, systemImage: entry.icon) }
+                    }
+                } label: {
+                    Text("Attività").font(.system(size: 14.5, weight: .medium))
+                        .foregroundStyle(LibrarySection.activity.contains(section) ? LoonaStyle.accent : LoonaStyle.muted)
+                        .padding(.horizontal, 12).padding(.vertical, 9)
+                }.menuStyle(.borderlessButton).fixedSize()
+            }
             Spacer(minLength: 4)
             searchField
             serverButton(compact: true)
@@ -397,9 +403,9 @@ struct LibraryView: View {
                 .font(.system(size: 10)).foregroundStyle(LoonaStyle.muted)
         }
         .padding(.leading, 80).padding(.trailing, 22)
-        .frame(height: 62)
-        .background(LoonaStyle.panel)
-        .overlay(alignment: .bottom) { Rectangle().fill(.white.opacity(0.07)).frame(height: 1) }
+        .frame(height: 64)
+        .background(LinearGradient(colors: [Color(red: 0.075, green: 0.086, blue: 0.17), LoonaStyle.panel], startPoint: .top, endPoint: .bottom))
+        .overlay(alignment: .bottom) { Rectangle().fill(LoonaStyle.line).frame(height: 1) }
     }
 
     private var sideNavigation: some View {
@@ -407,10 +413,11 @@ struct LibraryView: View {
             if layout == .sidebar {
                 HStack(spacing: 10) {
                     LoonaMark()
-                    Text("Loona").font(.system(size: 24, weight: .bold)).foregroundStyle(LoonaStyle.text)
+                    Text("Loona").font(.system(size: 24, weight: .heavy))
+                        .foregroundStyle(LoonaStyle.wordmarkGradient)
                 }.padding(.horizontal, 22).padding(.bottom, 28)
                 sideGroup("ESPLORA", entries: LibrarySection.browse)
-                Rectangle().fill(.white.opacity(0.08)).frame(height: 1).padding(.horizontal, 20).padding(.vertical, 14)
+                Rectangle().fill(LoonaStyle.line).frame(height: 1).padding(.horizontal, 20).padding(.vertical, 14)
                 sideGroup("ATTIVITÀ", entries: LibrarySection.activity)
             } else {
                 LoonaMark(size: 34).padding(.bottom, 26)
@@ -435,9 +442,10 @@ struct LibraryView: View {
                 .help("Versione di Loona")
         }
         .padding(.top, 52).padding(.bottom, 18)
-        .frame(width: layout == .sidebar ? 222 : 70)
+        .frame(width: layout == .sidebar ? 224 : 70)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(LoonaStyle.panel)
+        .background(LinearGradient(colors: [LoonaStyle.panel, Color(red: 0.035, green: 0.04, blue: 0.085)], startPoint: .top, endPoint: .bottom))
+        .overlay(alignment: .trailing) { Rectangle().fill(LoonaStyle.line).frame(width: 1) }
     }
 
     private func sideGroup(_ title: String, entries: [LibrarySection]) -> some View {
@@ -457,10 +465,21 @@ struct LibraryView: View {
                     Spacer(minLength: 0)
                 }
             }
-            .foregroundStyle(section == entry ? LoonaStyle.accent : LoonaStyle.muted)
+            .foregroundStyle(section == entry ? LoonaStyle.text : LoonaStyle.muted)
             .padding(.horizontal, layout == .sidebar ? 13 : 10)
-            .frame(width: layout == .sidebar ? 198 : 44, height: 42, alignment: layout == .sidebar ? .leading : .center)
-            .background(section == entry ? LoonaStyle.accent.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 12))
+            .frame(width: layout == .sidebar ? 198 : 46, height: 42, alignment: layout == .sidebar ? .leading : .center)
+            .background(section == entry
+                        ? AnyShapeStyle(LinearGradient(colors: [LoonaStyle.accent.opacity(0.28), LoonaStyle.accent.opacity(0.08)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                        : AnyShapeStyle(Color.clear), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(section == entry ? LoonaStyle.accent.opacity(0.45) : .clear))
+            .shadow(color: section == entry ? LoonaStyle.accent.opacity(0.22) : .clear, radius: 12, x: 0, y: 4)
+            .overlay(alignment: .leading) {
+                if section == entry && layout == .sidebar {
+                    Capsule().fill(LinearGradient(colors: [LoonaStyle.accentSoft, LoonaStyle.accent], startPoint: .top, endPoint: .bottom))
+                        .frame(width: 3, height: 20).offset(x: -6)
+                        .shadow(color: LoonaStyle.accent.opacity(0.8), radius: 6)
+                }
+            }
         }.buttonStyle(.plain).help(entry.rawValue).accessibilityLabel(entry.rawValue)
             .padding(.horizontal, layout == .sidebar ? 12 : 0)
     }
@@ -476,9 +495,10 @@ struct LibraryView: View {
                 Text("⌘ K").font(.system(size: 11)).foregroundStyle(LoonaStyle.muted)
             }
         }
-        .padding(.horizontal, 11).frame(width: layout == .top ? 165 : 205, height: 35)
-        .background(LoonaStyle.surface, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(searchFocused ? 0.25 : 0.08)))
+        .padding(.horizontal, 12).frame(width: layout == .top ? 175 : 210, height: 36)
+        .background(LinearGradient(colors: [LoonaStyle.surface.opacity(0.95), LoonaStyle.panel.opacity(0.95)], startPoint: .top, endPoint: .bottom), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(searchFocused ? LoonaStyle.accent.opacity(0.6) : LoonaStyle.line))
+        .shadow(color: searchFocused ? LoonaStyle.accent.opacity(0.22) : .clear, radius: 12)
     }
 
     private func serverButton(compact: Bool) -> some View {
@@ -497,19 +517,26 @@ struct LibraryView: View {
                 }
             }
             .padding(compact ? 9 : 12)
-            .background(LoonaStyle.surface, in: RoundedRectangle(cornerRadius: 11))
+            .background(LinearGradient(colors: [LoonaStyle.surfaceHigh.opacity(0.9), LoonaStyle.surface.opacity(0.9)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(LoonaStyle.line))
         }.buttonStyle(.plain).help("Gestisci server Emby").accessibilityLabel("Gestisci server Emby")
     }
 
     private var linkButton: some View {
         Button { showingLinkSheet = true } label: {
-            Image(systemName: "link").font(.system(size: 17)).foregroundStyle(LoonaStyle.muted)
+            Image(systemName: "link").font(.system(size: 16)).foregroundStyle(LoonaStyle.text)
+                .frame(width: 35, height: 35)
+                .background(LoonaStyle.surface.opacity(0.9), in: Circle())
+                .overlay(Circle().strokeBorder(LoonaStyle.line))
         }.buttonStyle(.plain).help("Apri link").accessibilityLabel("Apri link")
     }
 
     private var preferencesButton: some View {
         Button { openLoonaPreferences() } label: {
-            Image(systemName: "gearshape").font(.system(size: 17)).foregroundStyle(LoonaStyle.muted)
+            Image(systemName: "gearshape").font(.system(size: 16)).foregroundStyle(LoonaStyle.text)
+                .frame(width: 35, height: 35)
+                .background(LoonaStyle.surface.opacity(0.9), in: Circle())
+                .overlay(Circle().strokeBorder(LoonaStyle.line))
         }.buttonStyle(.plain).help("Preferenze").accessibilityLabel("Preferenze")
     }
 
@@ -522,7 +549,8 @@ struct LibraryView: View {
                     Spacer()
                     searchField
                 }.padding(.horizontal, 24).frame(height: 58)
-                    .overlay(alignment: .bottom) { Rectangle().fill(.white.opacity(0.06)).frame(height: 1) }
+                    .background(LinearGradient(colors: [LoonaStyle.panel.opacity(0.85), LoonaStyle.panel.opacity(0.35)], startPoint: .top, endPoint: .bottom))
+                    .overlay(alignment: .bottom) { Rectangle().fill(LoonaStyle.line).frame(height: 1) }
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
@@ -586,7 +614,7 @@ struct LibraryView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(LoonaStyle.background)
+        .background(LinearGradient(colors: [Color(red: 0.055, green: 0.062, blue: 0.125), LoonaStyle.background], startPoint: .top, endPoint: .bottom))
         .overlay(alignment: .topTrailing) {
             if store.busy { ProgressView().controlSize(.small).padding(10) }
         }

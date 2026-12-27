@@ -1727,25 +1727,40 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                       : null,
                   border: Border.all(
                     color: active
-                        ? accent.withValues(alpha: .32)
+                        ? accent.withValues(alpha: .36)
                         : Colors.transparent,
                   ),
+                  boxShadow: active
+                      ? [
+                          BoxShadow(
+                            color: accent.withValues(alpha: .22),
+                            blurRadius: 16,
+                            offset: const Offset(0, 4),
+                          ),
+                        ]
+                      : null,
                 ),
-                child: Row(
-                  mainAxisSize: side ? MainAxisSize.max : MainAxisSize.min,
-                  children: [
-                    Icon(icon, size: 20, color: active ? accent : textMuted),
-                    const SizedBox(width: 10),
-                    Text(
-                      name,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                        color: active ? textMain : textMuted,
-                      ),
+                                    child: Row(
+                      mainAxisSize: side ? MainAxisSize.max : MainAxisSize.min,
+                      children: [
+                        Icon(icon, size: 20, color: active ? accent : textMuted),
+                        const SizedBox(width: 10),
+                        Flexible(
+                          child: Text(
+                            name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: active
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: active ? textMain : textMuted,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
               ),
             );
           }
@@ -2316,99 +2331,121 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
               top: false,
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
-                child: Container(
-                  height: 66,
-                  decoration: BoxDecoration(
-                    color: panel.withValues(alpha: .96),
-                    borderRadius: BorderRadius.circular(26),
-                    border: Border.all(color: line),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: .5),
-                        blurRadius: 26,
-                        offset: const Offset(0, 10),
+                child: MediaQuery.withClampedTextScaling(
+                  maxScaleFactor: 1.15,
+                  child: Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          surface.withValues(alpha: .94),
+                          panel.withValues(alpha: .97),
+                        ],
                       ),
-                      BoxShadow(
-                        color: accent.withValues(alpha: .10),
-                        blurRadius: 36,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                  child: Row(
-                    children: [
-                      for (int i = 0; i < nav.length; i++)
-                        Expanded(
-                          child: FocusTile(
-                            radius: 20,
-                            focusScale: 1.0,
-                            onTap: () => setState(() => section = nav[i]),
-                            child: AnimatedContainer(
-                              duration: const Duration(milliseconds: 200),
-                              curve: Curves.easeOutCubic,
-                              margin: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 8,
-                              ),
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(18),
-                                gradient: section == nav[i]
-                                    ? LinearGradient(
-                                        begin: Alignment.topCenter,
-                                        end: Alignment.bottomCenter,
-                                        colors: [
-                                          accent.withValues(alpha: .28),
-                                          accent.withValues(alpha: .08),
-                                        ],
-                                      )
-                                    : null,
-                                border: Border.all(
-                                  color: section == nav[i]
-                                      ? accent.withValues(alpha: .40)
-                                      : Colors.transparent,
-                                ),
-                                boxShadow: section == nav[i]
-                                    ? [
-                                        BoxShadow(
-                                          color: accent.withValues(alpha: .22),
-                                          blurRadius: 18,
-                                        ),
-                                      ]
-                                    : null,
-                              ),
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(
-                                    [
-                                      Icons.home_rounded,
-                                      Icons.movie_rounded,
-                                      Icons.tv_rounded,
-                                    ][i],
-                                    size: 23,
+                      borderRadius: BorderRadius.circular(26),
+                      border: Border.all(color: line),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: .55),
+                          blurRadius: 28,
+                          offset: const Offset(0, 12),
+                        ),
+                        BoxShadow(
+                          color: accent.withValues(alpha: .12),
+                          blurRadius: 36,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
+                    ),
+                    child: Row(
+                      children: [
+                        for (int i = 0; i < nav.length; i++)
+                          Expanded(
+                            child: FocusTile(
+                              radius: 20,
+                              focusScale: 1.0,
+                              onTap: () => setState(() => section = nav[i]),
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 200),
+                                curve: Curves.easeOutCubic,
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(20),
+                                  gradient: section == nav[i]
+                                      ? LinearGradient(
+                                          begin: Alignment.topCenter,
+                                          end: Alignment.bottomCenter,
+                                          colors: [
+                                            accent.withValues(alpha: .30),
+                                            accent.withValues(alpha: .10),
+                                          ],
+                                        )
+                                      : null,
+                                  border: Border.all(
                                     color: section == nav[i]
-                                        ? accent
-                                        : textMuted,
+                                        ? accent.withValues(alpha: .46)
+                                        : Colors.transparent,
                                   ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    nav[i],
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      fontWeight: section == nav[i]
-                                          ? FontWeight.w700
-                                          : FontWeight.w500,
-                                      color: section == nav[i]
-                                          ? textMain
-                                          : textMuted,
-                                    ),
+                                  boxShadow: section == nav[i]
+                                      ? [
+                                          BoxShadow(
+                                            color: accent.withValues(
+                                              alpha: .26,
+                                            ),
+                                            blurRadius: 18,
+                                            offset: const Offset(0, 4),
+                                          ),
+                                        ]
+                                      : null,
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                    vertical: 8,
                                   ),
-                                ],
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(
+                                        [
+                                          Icons.home_rounded,
+                                          Icons.movie_rounded,
+                                          Icons.tv_rounded,
+                                        ][i],
+                                        size: 22,
+                                        color: section == nav[i]
+                                            ? accent
+                                            : textMuted,
+                                      ),
+                                      const SizedBox(height: 3),
+                                      FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: Text(
+                                          nav[i],
+                                          maxLines: 1,
+                                          softWrap: false,
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            height: 1.1,
+                                            fontWeight: section == nav[i]
+                                                ? FontWeight.w700
+                                                : FontWeight.w500,
+                                            color: section == nav[i]
+                                                ? textMain
+                                                : textMuted,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),

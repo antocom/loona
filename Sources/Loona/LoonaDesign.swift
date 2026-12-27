@@ -21,13 +21,23 @@ enum NavigationLayout: String, CaseIterable, Identifiable {
 }
 
 enum LoonaStyle {
-    static let background = Color(red: 0.06, green: 0.07, blue: 0.11)
-    static let panel = Color(red: 0.09, green: 0.10, blue: 0.15)
-    static let surface = Color(red: 0.13, green: 0.14, blue: 0.20)
-    static let text = Color(red: 0.95, green: 0.94, blue: 0.99)
-    static let muted = Color(red: 0.61, green: 0.65, blue: 0.74)
-    static let accent = Color(red: 0.70, green: 0.62, blue: 1)
-    static let mint = Color(red: 0.43, green: 0.87, blue: 0.84)
+    static let background = Color(red: 7 / 255, green: 8 / 255, blue: 15 / 255)
+    static let panel = Color(red: 16 / 255, green: 18 / 255, blue: 31 / 255)
+    static let surface = Color(red: 24 / 255, green: 27 / 255, blue: 46 / 255)
+    static let surfaceHigh = Color(red: 36 / 255, green: 40 / 255, blue: 67 / 255)
+    static let text = Color(red: 245 / 255, green: 243 / 255, blue: 255 / 255)
+    static let muted = Color(red: 154 / 255, green: 162 / 255, blue: 184 / 255)
+    static let accent = Color(red: 182 / 255, green: 162 / 255, blue: 255 / 255)
+    static let mint = Color(red: 111 / 255, green: 227 / 255, blue: 216 / 255)
+    static let line = Color.white.opacity(0.14)
+    static let accentSoft = Color(red: 230 / 255, green: 221 / 255, blue: 255 / 255)
+    static let accentDeep = Color(red: 141 / 255, green: 121 / 255, blue: 255 / 255)
+    static let accentGradient = LinearGradient(colors: [accentSoft, accent, accentDeep],
+                                               startPoint: .topLeading, endPoint: .bottomTrailing)
+    static let wordmarkGradient = LinearGradient(colors: [text, accent, mint],
+                                                 startPoint: .leading, endPoint: .trailing)
+    static let panelGradient = LinearGradient(colors: [Color(red: 0.075, green: 0.086, blue: 0.17), panel],
+                                              startPoint: .top, endPoint: .bottom)
 }
 
 private struct LoonaSymbol: Shape {
@@ -54,16 +64,43 @@ private struct LoonaSymbol: Shape {
     }
 }
 
+private struct LoonaPlayGlyph: Shape {
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width, h = rect.height
+        let x = rect.minX, y = rect.minY
+        var p = Path()
+        p.move(to: CGPoint(x: x + w * 0.16, y: y + h * 0.05))
+        p.addQuadCurve(to: CGPoint(x: x + w * 0.50, y: y + h * 0.19), control: CGPoint(x: x + w * 0.30, y: y + h * 0.03))
+        p.addLine(to: CGPoint(x: x + w * 0.94, y: y + h * 0.43))
+        p.addQuadCurve(to: CGPoint(x: x + w * 0.94, y: y + h * 0.57), control: CGPoint(x: x + w * 1.03, y: y + h * 0.50))
+        p.addLine(to: CGPoint(x: x + w * 0.50, y: y + h * 0.82))
+        p.addQuadCurve(to: CGPoint(x: x + w * 0.16, y: y + h * 0.95), control: CGPoint(x: x + w * 0.30, y: y + h * 0.97))
+        p.addQuadCurve(to: CGPoint(x: x + w * 0.03, y: y + h * 0.76), control: CGPoint(x: x + w * 0.0, y: y + h * 0.90))
+        p.addLine(to: CGPoint(x: x + w * 0.03, y: y + h * 0.24))
+        p.addQuadCurve(to: CGPoint(x: x + w * 0.16, y: y + h * 0.05), control: CGPoint(x: x + w * 0.0, y: y + h * 0.11))
+        p.closeSubpath()
+        return p
+    }
+}
+
 struct LoonaMark: View {
     var size: CGFloat = 34
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: size * 0.23)
-                .fill(LinearGradient(colors: [Color(red: 0.16, green: 0.14, blue: 0.27), Color(red: 0.06, green: 0.06, blue: 0.13)], startPoint: .topLeading, endPoint: .bottomTrailing))
-            LoonaSymbol().fill(LinearGradient(colors: [Color(red: 0.77, green: 0.65, blue: 1), LoonaStyle.accent, LoonaStyle.mint], startPoint: .topLeading, endPoint: .bottomTrailing))
-            LoonaSymbol(play: true).fill(Color(red: 0.95, green: 0.93, blue: 1))
+            RoundedRectangle(cornerRadius: size * 0.23, style: .continuous)
+                .fill(LinearGradient(colors: [Color(red: 0.14, green: 0.13, blue: 0.29), Color(red: 0.04, green: 0.045, blue: 0.10)], startPoint: .topLeading, endPoint: .bottomTrailing))
+            RoundedRectangle(cornerRadius: size * 0.23, style: .continuous)
+                .strokeBorder(LinearGradient(colors: [LoonaStyle.accent.opacity(0.8), LoonaStyle.accent.opacity(0.18), LoonaStyle.mint.opacity(0.7)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: max(1, size * 0.032))
+            LoonaPlayGlyph()
+                .fill(LinearGradient(colors: [Color(red: 0.88, green: 0.82, blue: 1), LoonaStyle.accent, LoonaStyle.mint], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .frame(width: size * 0.48, height: size * 0.48)
+            Ellipse()
+                .stroke(LinearGradient(colors: [LoonaStyle.accent, Color(red: 0.62, green: 0.95, blue: 0.92)], startPoint: .leading, endPoint: .trailing), lineWidth: max(1.2, size * 0.055))
+                .frame(width: size * 0.74, height: size * 0.30)
+                .rotationEffect(.degrees(-20))
         }
         .frame(width: size, height: size)
+        .shadow(color: LoonaStyle.accent.opacity(0.35), radius: size * 0.16)
         .accessibilityHidden(true)
     }
 }
@@ -72,13 +109,16 @@ struct LoonaActionStyle: ButtonStyle {
     var primary = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 14, weight: .semibold))
-            .padding(.horizontal, 16).padding(.vertical, 11)
+            .font(.system(size: 14, weight: .bold))
+            .padding(.horizontal, 18).padding(.vertical, 12)
             .foregroundStyle(primary ? LoonaStyle.background : LoonaStyle.text)
-            .background(primary ? Color(red: 0.86, green: 0.82, blue: 1) : LoonaStyle.surface.opacity(0.94),
-                        in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(primary ? 0 : 0.12)))
-            .opacity(configuration.isPressed ? 0.75 : 1)
+            .background(primary
+                        ? AnyShapeStyle(LoonaStyle.accentGradient)
+                        : AnyShapeStyle(LinearGradient(colors: [LoonaStyle.surface.opacity(0.92), LoonaStyle.panel.opacity(0.92)], startPoint: .topLeading, endPoint: .bottomTrailing)),
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(primary ? Color.white.opacity(0.32) : LoonaStyle.line))
+            .shadow(color: primary ? LoonaStyle.accent.opacity(0.45) : Color.black.opacity(0.25), radius: primary ? 16 : 8, x: 0, y: primary ? 6 : 3)
+            .opacity(configuration.isPressed ? 0.8 : 1)
     }
 }
 
@@ -159,10 +199,14 @@ struct MediaCard: View {
         VStack(alignment: .leading, spacing: 6) {
             ArtworkView(item: item)
                 .aspectRatio(0.72, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 13))
-                .shadow(color: hovered ? LoonaStyle.accent.opacity(0.55) : .clear,
-                        radius: hovered ? 18 : 0)
-                .scaleEffect(hovered ? 1.03 : 1)
+                .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .fill(LinearGradient(colors: [.clear, .black.opacity(0.32)], startPoint: .top, endPoint: .bottom)))
+                .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .strokeBorder(LinearGradient(colors: [.white.opacity(hovered ? 0.45 : 0.16), .white.opacity(0.04)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
+                .shadow(color: hovered ? LoonaStyle.accent.opacity(0.55) : .black.opacity(0.38),
+                        radius: hovered ? 20 : 12, x: 0, y: hovered ? 8 : 6)
+                .scaleEffect(hovered ? 1.035 : 1)
                 .animation(.easeOut(duration: 0.16), value: hovered)
                 .overlay(alignment: .topTrailing) {
                     if item.watched {
@@ -175,8 +219,9 @@ struct MediaCard: View {
                         Image(systemName: item.isContainer ? "chevron.right" : "play.fill")
                             .font(.system(size: 19, weight: .bold))
                             .foregroundStyle(LoonaStyle.background)
-                            .frame(width: 44, height: 44)
-                            .background(LoonaStyle.text, in: Circle())
+                            .frame(width: 46, height: 46)
+                            .background(LinearGradient(colors: [LoonaStyle.accentSoft, LoonaStyle.accent], startPoint: .topLeading, endPoint: .bottomTrailing), in: Circle())
+                            .shadow(color: LoonaStyle.accent.opacity(0.6), radius: 16)
                     }
                 }
             Text(item.title).font(.system(size: 15, weight: .semibold))
@@ -203,23 +248,27 @@ struct FeatureBanner: View {
         ZStack(alignment: .leading) {
             if !immersive { ArtworkView(item: item, backdrop: true) }
             LinearGradient(stops: [
-                .init(color: LoonaStyle.background.opacity(0.97), location: 0),
-                .init(color: LoonaStyle.background.opacity(0.78), location: 0.40),
-                .init(color: LoonaStyle.background.opacity(0.10), location: 1)
+                .init(color: LoonaStyle.background.opacity(0.94), location: 0),
+                .init(color: LoonaStyle.background.opacity(0.68), location: 0.42),
+                .init(color: LoonaStyle.background.opacity(0.06), location: 1)
             ], startPoint: .leading, endPoint: .trailing)
-            LinearGradient(colors: [.clear, LoonaStyle.background.opacity(0.34)],
-                           startPoint: .top, endPoint: .bottom)
+            LinearGradient(stops: [
+                .init(color: .clear, location: 0),
+                .init(color: LoonaStyle.background.opacity(0.30), location: 0.55),
+                .init(color: LoonaStyle.background.opacity(0.94), location: 1)
+            ], startPoint: .top, endPoint: .bottom)
             VStack(alignment: .leading, spacing: 12) {
-                Text(seriesEpisodes ? "SERIE TV" : "IN EVIDENZA").font(.system(size: 10, weight: .bold)).tracking(1.3)
+                Text(seriesEpisodes ? "SERIE TV" : "IN EVIDENZA").font(.system(size: 10, weight: .bold)).tracking(1.4)
                     .foregroundStyle(LoonaStyle.accent)
-                    .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(LoonaStyle.accent.opacity(0.17), in: Capsule())
-                MediaLogoTitle(item: item, fontSize: 38)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(LinearGradient(colors: [LoonaStyle.accent.opacity(0.26), LoonaStyle.accent.opacity(0.08)], startPoint: .topLeading, endPoint: .bottomTrailing), in: Capsule())
+                    .overlay(Capsule().strokeBorder(LoonaStyle.accent.opacity(0.35)))
+                MediaLogoTitle(item: item, fontSize: 40)
                 if !item.subtitle.isEmpty {
-                    Text(item.subtitle).font(.system(size: 15, weight: .medium)).foregroundStyle(LoonaStyle.text.opacity(0.85))
+                    Text(item.subtitle).font(.system(size: 15, weight: .semibold)).foregroundStyle(LoonaStyle.text.opacity(0.88))
                 }
                 if let overview = item.overview, !overview.isEmpty {
-                    Text(overview).font(.system(size: 14)).foregroundStyle(LoonaStyle.text.opacity(0.82))
+                    Text(overview).font(.system(size: 14)).foregroundStyle(LoonaStyle.text.opacity(0.78))
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: 560, alignment: .leading).textSelection(.enabled)
                 }
@@ -230,15 +279,16 @@ struct FeatureBanner: View {
                     }.buttonStyle(LoonaActionStyle(primary: true))
                         .disabled((seriesEpisodes && !canPlay) || (item.isContainer && !seriesEpisodes && open == nil))
                     if !item.isContainer && !seriesEpisodes, let open {
-                        Button(action: open) { Label("Dettagli", systemImage: "ellipsis") }
+                        Button(action: open) { Label("Dettagli", systemImage: "info.circle") }
                             .buttonStyle(LoonaActionStyle())
                     }
-                }.padding(.top, 3)
-            }.padding(26)
+                }.padding(.top, 5)
+            }.padding(28)
         }
-        .frame(minHeight: 300)
-        .clipShape(RoundedRectangle(cornerRadius: immersive || edgeToEdge ? 0 : 20))
-        .overlay(RoundedRectangle(cornerRadius: immersive || edgeToEdge ? 0 : 20).strokeBorder(.white.opacity(immersive || edgeToEdge ? 0 : 0.08)))
+        .frame(minHeight: 320)
+        .clipShape(RoundedRectangle(cornerRadius: immersive || edgeToEdge ? 0 : 24, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: immersive || edgeToEdge ? 0 : 24, style: .continuous).strokeBorder(.white.opacity(immersive || edgeToEdge ? 0 : 0.10)))
+        .shadow(color: .black.opacity(immersive || edgeToEdge ? 0 : 0.45), radius: 22, x: 0, y: 12)
     }
 }
 
@@ -246,8 +296,10 @@ struct ResumeRow: View {
     let item: MediaItem
     var body: some View {
         HStack(spacing: 12) {
-            ArtworkView(item: item, backdrop: true).frame(width: 95, height: 62)
-                .clipShape(RoundedRectangle(cornerRadius: 9))
+            ArtworkView(item: item, backdrop: true).frame(width: 95, height: 64)
+                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(.white.opacity(0.14)))
+                .shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 4)
             VStack(alignment: .leading, spacing: 5) {
                 Text(item.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(LoonaStyle.text).lineLimit(1)
                 Text(item.subtitle).font(.system(size: 11)).foregroundStyle(LoonaStyle.muted).lineLimit(1)
@@ -257,6 +309,10 @@ struct ResumeRow: View {
                 }
             }
         }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(LinearGradient(colors: [LoonaStyle.surface.opacity(0.95), LoonaStyle.panel.opacity(0.95)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(LoonaStyle.line))
         .contentShape(Rectangle())
     }
 }

@@ -1,6 +1,10 @@
+<p align="center">
+  <img src="branding/loona-icon-1024.png" width="128" alt="Icona di Loona">
+</p>
+
 # Loona
 
-Loona dispone del client macOS in Swift e di un client Flutter condiviso per
+Loona è un client per la propria libreria video e per server Emby, con interfaccia scura in vetro, accenti viola e menta e una Home con titolo in evidenza. Dispone del client macOS in Swift e di un client Flutter condiviso per
 Windows, Android, Android TV, Fire TV, Sony Bravia e iPad/iOS. I pacchetti vengono prodotti dal workflow
 **Loona builds** su GitHub Actions. Le release su `main` includono il pacchetto
 macOS universale, lo ZIP Windows x64, l’APK Android universale, l’APK per Sony Bravia e l’IPA iOS senza firma.
@@ -57,6 +61,7 @@ Client indipendente per la propria libreria video e per server Emby con account 
 
 ## Funzioni disponibili
 
+- Interfaccia rinnovata su tutte le versioni: palette profonda, pannelli e barre in vetro, voce di menu attiva in una pillola con bagliore, card con cornice e ombra, Home con titolo in evidenza e icona Loona aggiornata.
 - Importazione di file e cartelle locali, miniature, ricerca e libreria persistente.
 - Riproduzione nativa con controlli macOS, ripresa e stato visto.
 - Accesso a un server Emby tramite indirizzo e credenziali, catalogo con copertine e descrizioni.
