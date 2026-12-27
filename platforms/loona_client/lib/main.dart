@@ -5004,6 +5004,16 @@ class _DetailPageState extends State<DetailPage>
     await prefs.setString('subtitleTrack:${item.id}', '$choice');
     if (choice == -1) {
       await prefs.setString('preferredSubtitleLanguage', '__off');
+    } else {
+      final language =
+          options.subtitles
+              .where((track) => track.index == choice)
+              .firstOrNull
+              ?.language ??
+          '';
+      if (language.isNotEmpty) {
+        await prefs.setString('preferredSubtitleLanguage', language);
+      }
     }
     if (!mounted) return;
     setState(() => subtitleChoice = choice);
@@ -6796,26 +6806,28 @@ class _PlaybackPageState extends State<PlaybackPage> {
           preferredAudioTrack != null && !preferredAudioTrack.isDefault
           ? preferredAudioTrack.index
           : null;
-      final preferredSubtitleTrack =
-          initialPlan.subtitleTracks
-              .where((track) => track.index == savedSubtitleIndex)
-              .firstOrNull ??
-          initialPlan.subtitleTracks
-              .where(
-                (track) => languageMatches(preferredSubtitle, track.language),
-              )
-              .firstOrNull;
+      final savedSubtitleTrack = initialPlan.subtitleTracks
+          .where((track) => track.index == savedSubtitleIndex)
+          .firstOrNull;
+      final preferredSubtitleTrack = initialPlan.subtitleTracks
+          .where(
+            (track) =>
+                preferredSubtitle != '__off' &&
+                languageMatches(preferredSubtitle, track.language),
+          )
+          .firstOrNull;
+      // An explicit choice for this item always wins, including the default
+      // track and "Disattivati"; only without one the remembered language
+      // decides.
       final hasSavedSubtitleTrack =
-          savedSubtitleIndex != null &&
-          initialPlan.subtitleTracks.any(
-            (track) => track.index == savedSubtitleIndex,
-          );
-      selectedServerSubtitle =
-          preferredSubtitle == '__off' || savedSubtitleIndex == -1
+          savedSubtitleIndex == -1 || savedSubtitleTrack != null;
+      selectedServerSubtitle = savedSubtitleIndex == -1
           ? -1
-          : preferredSubtitleTrack != null && !preferredSubtitleTrack.isDefault
-          ? preferredSubtitleTrack.index
-          : null;
+          : savedSubtitleTrack != null
+          ? savedSubtitleTrack.index
+          : preferredSubtitle == '__off'
+          ? -1
+          : preferredSubtitleTrack?.index;
       final chooseAudio = selectedServerAudio != null;
       if (chooseAudio) {
         plan = await openPlan(
@@ -6955,6 +6967,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
         await replacePlayer(videoMode == 'fast' ? 'embed' : 'software');
         await openMedia(plan!.url, at);
         watchStart();
+        await reapplySubtitle();
         return;
       }
       final message = await playbackFailureMessage(current.url);
@@ -8412,26 +8425,27 @@ class _PlaybackPageState extends State<PlaybackPage> {
 
   Map<FocusNode, Map<TraversalDirection, FocusNode?>> _tvMoves() => {
     backFocus: {
-      TraversalDirection.right: experienceFocus,
+      TraversalDirection.right: seekFocus,
       TraversalDirection.down: seekFocus,
     },
     experienceFocus: {
-      TraversalDirection.left: backFocus,
-      TraversalDirection.down: qualityFocus,
+      TraversalDirection.left: null,
+      TraversalDirection.right: rewindFocus,
+      TraversalDirection.up: seekFocus,
     },
     skipFocus: {
       TraversalDirection.left: seekFocus,
       TraversalDirection.down: qualityFocus,
-      TraversalDirection.up: experienceFocus,
+      TraversalDirection.up: seekFocus,
     },
     seekFocus: {
       TraversalDirection.up: backFocus,
       TraversalDirection.down: playFocus,
     },
     rewindFocus: {
+      TraversalDirection.left: experienceFocus,
       TraversalDirection.right: playFocus,
       TraversalDirection.up: seekFocus,
-      TraversalDirection.left: null,
     },
     playFocus: {
       TraversalDirection.left: rewindFocus,
@@ -8451,11 +8465,11 @@ class _PlaybackPageState extends State<PlaybackPage> {
     subtitleFocus: {
       TraversalDirection.left: audioFocus,
       TraversalDirection.right: qualityFocus,
-      TraversalDirection.up: experienceFocus,
+      TraversalDirection.up: seekFocus,
     },
     qualityFocus: {
       TraversalDirection.left: subtitleFocus,
-      TraversalDirection.up: experienceFocus,
+      TraversalDirection.up: seekFocus,
       TraversalDirection.right: null,
     },
   };
@@ -8837,15 +8851,6 @@ class _PlaybackPageState extends State<PlaybackPage> {
                                               ),
                                             ),
                                           const SizedBox(width: 10),
-                                          if (widget.tv) ...[
-                                            controlButton(
-                                              Icons.tune_rounded,
-                                              'Esperienza',
-                                              experienceDialog,
-                                              focusNode: experienceFocus,
-                                            ),
-                                            const SizedBox(width: 4),
-                                          ],
                                           Row(
                                             mainAxisSize: MainAxisSize.min,
                                             children: [
@@ -9066,78 +9071,73 @@ class _PlaybackPageState extends State<PlaybackPage> {
                                     const SizedBox(height: 10),
                                     if (widget.tv)
                                       SizedBox(
-                                        height: 54,
-                                        child: Stack(
-                                          alignment: Alignment.center,
+                                        height: 56,
+                                        child: Row(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.center,
                                           children: [
-                                            Align(
-                                              alignment: Alignment.centerRight,
-                                              child: Row(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  controlButton(
-                                                    Icons.audiotrack_rounded,
-                                                    'Audio',
-                                                    () => tracks(true),
-                                                    focusNode: audioFocus,
-                                                  ),
-                                                  const SizedBox(width: 6),
-                                                  controlButton(
-                                                    Icons.subtitles_rounded,
-                                                    'Sottotitoli',
-                                                    () => tracks(false),
-                                                    focusNode: subtitleFocus,
-                                                  ),
-                                                  const SizedBox(width: 6),
-                                                  controlButton(
-                                                    Icons.high_quality_rounded,
-                                                    'Qualità',
-                                                    qualityDialog,
-                                                    focusNode: qualityFocus,
-                                                  ),
-                                                ],
-                                              ),
+                                            controlButton(
+                                              Icons.tune_rounded,
+                                              'Esperienza',
+                                              experienceDialog,
+                                              focusNode: experienceFocus,
                                             ),
-                                            Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                controlButton(
-                                                  Icons.replay_10_rounded,
-                                                  'Indietro 10 s',
-                                                  () => seekTo(
-                                                    position -
-                                                        const Duration(
-                                                          seconds: 10,
-                                                        ),
-                                                  ),
-                                                  focusNode: rewindFocus,
-                                                ),
-                                                const SizedBox(width: 6),
-                                                controlButton(
-                                                  isPlaying
-                                                      ? Icons.pause_rounded
-                                                      : Icons
-                                                            .play_arrow_rounded,
-                                                  isPlaying
-                                                      ? 'Pausa'
-                                                      : 'Riproduci',
-                                                  togglePlay,
-                                                  focusNode: playFocus,
-                                                  primary: true,
-                                                ),
-                                                const SizedBox(width: 6),
-                                                controlButton(
-                                                  Icons.forward_10_rounded,
-                                                  'Avanti 10 s',
-                                                  () => seekTo(
-                                                    position +
-                                                        const Duration(
-                                                          seconds: 10,
-                                                        ),
-                                                  ),
-                                                  focusNode: forwardFocus,
-                                                ),
-                                              ],
+                                            const SizedBox(width: 12),
+                                            controlButton(
+                                              Icons.replay_10_rounded,
+                                              'Indietro 10 s',
+                                              () => seekTo(
+                                                position -
+                                                    const Duration(
+                                                      seconds: 10,
+                                                    ),
+                                              ),
+                                              focusNode: rewindFocus,
+                                            ),
+                                            const SizedBox(width: 12),
+                                            controlButton(
+                                              isPlaying
+                                                  ? Icons.pause_rounded
+                                                  : Icons.play_arrow_rounded,
+                                              isPlaying
+                                                  ? 'Pausa'
+                                                  : 'Riproduci',
+                                              togglePlay,
+                                              focusNode: playFocus,
+                                              primary: true,
+                                            ),
+                                            const SizedBox(width: 12),
+                                            controlButton(
+                                              Icons.forward_10_rounded,
+                                              'Avanti 10 s',
+                                              () => seekTo(
+                                                position +
+                                                    const Duration(
+                                                      seconds: 10,
+                                                    ),
+                                              ),
+                                              focusNode: forwardFocus,
+                                            ),
+                                            const SizedBox(width: 24),
+                                            controlButton(
+                                              Icons.audiotrack_rounded,
+                                              'Audio',
+                                              () => tracks(true),
+                                              focusNode: audioFocus,
+                                            ),
+                                            const SizedBox(width: 12),
+                                            controlButton(
+                                              Icons.subtitles_rounded,
+                                              'Sottotitoli',
+                                              () => tracks(false),
+                                              focusNode: subtitleFocus,
+                                            ),
+                                            const SizedBox(width: 12),
+                                            controlButton(
+                                              Icons.high_quality_rounded,
+                                              'Qualità',
+                                              qualityDialog,
+                                              focusNode: qualityFocus,
                                             ),
                                           ],
                                         ),

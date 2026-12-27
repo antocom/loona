@@ -278,7 +278,7 @@ class EmbyClient {
 
   Map<String, String> get headers => {
     'X-Emby-Authorization':
-        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.8.8"',
+        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.8.9"',
     if (token.isNotEmpty) 'X-Emby-Token': token,
   };
 
