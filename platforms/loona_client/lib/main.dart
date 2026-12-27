@@ -4207,38 +4207,43 @@ class _DetailPageState extends State<DetailPage>
   }
 
   Widget _trackButton(String label, IconData icon, VoidCallback onTap) =>
-      FocusTile(
-        radius: 999,
-        ringColor: accent,
-        focusScale: 1.04,
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-          decoration: BoxDecoration(
-            color: surface,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: line),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 17, color: textMuted),
-              const SizedBox(width: 7),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 320),
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
+      LayoutBuilder(
+        builder: (context, constraints) => FocusTile(
+          radius: 999,
+          ringColor: accent,
+          focusScale: 1.04,
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+            decoration: BoxDecoration(
+              color: surface,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: line),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 17, color: textMuted),
+                const SizedBox(width: 7),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 6),
-              const Icon(Icons.expand_more_rounded, size: 18, color: textMuted),
-            ],
+                const SizedBox(width: 6),
+                const Icon(
+                  Icons.expand_more_rounded,
+                  size: 18,
+                  color: textMuted,
+                ),
+              ],
+            ),
           ),
         ),
       );
@@ -5726,22 +5731,57 @@ class _PlaybackPageState extends State<PlaybackPage> {
     bool primary = false,
   }) {
     if (!widget.tv) {
-      final size = primary ? 60.0 : 46.0;
-      return IconButton(
-        tooltip: label,
-        onPressed: action,
-        icon: Icon(icon, size: primary ? 30 : 22),
-        style: IconButton.styleFrom(
-          backgroundColor: primary
-              ? accent
-              : Colors.black.withValues(alpha: .34),
-          foregroundColor: primary ? ink : Colors.white,
-          minimumSize: Size(size, size),
-          maximumSize: Size(size, size),
-          padding: EdgeInsets.zero,
-          shape: const CircleBorder(),
-          side: BorderSide(
-            color: Colors.white.withValues(alpha: primary ? .45 : .16),
+      final size = primary ? 62.0 : 46.0;
+      return Tooltip(
+        message: label,
+        child: Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: primary
+                ? const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xffe4dbff), accent],
+                  )
+                : LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.white.withValues(alpha: .17),
+                      Colors.white.withValues(alpha: .05),
+                    ],
+                  ),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: primary ? .60 : .18),
+            ),
+            boxShadow: primary
+                ? [
+                    BoxShadow(
+                      color: accent.withValues(alpha: .50),
+                      blurRadius: 24,
+                      spreadRadius: 1,
+                      offset: const Offset(0, 6),
+                    ),
+                  ]
+                : null,
+          ),
+          child: Material(
+            color: Colors.transparent,
+            shape: const CircleBorder(),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              customBorder: const CircleBorder(),
+              onTap: action,
+              child: Center(
+                child: Icon(
+                  icon,
+                  size: primary ? 30 : 22,
+                  color: primary ? ink : Colors.white,
+                ),
+              ),
+            ),
           ),
         ),
       );
@@ -8001,21 +8041,23 @@ class _PlaybackPageState extends State<PlaybackPage> {
                           child: Column(
                             children: [
                               Container(
-                                decoration: const BoxDecoration(
-                                  gradient: LinearGradient(
-                                    begin: Alignment.topCenter,
-                                    end: Alignment.bottomCenter,
-                                    colors: [
-                                      Color(0xdd000000),
-                                      Color(0x66000000),
-                                      Colors.transparent,
-                                    ],
-                                    stops: [0, .55, 1],
-                                  ),
-                                ),
+                                decoration: widget.tv
+                                    ? const BoxDecoration(
+                                        gradient: LinearGradient(
+                                          begin: Alignment.topCenter,
+                                          end: Alignment.bottomCenter,
+                                          colors: [
+                                            Color(0xdd000000),
+                                            Color(0x66000000),
+                                            Colors.transparent,
+                                          ],
+                                          stops: [0, .55, 1],
+                                        ),
+                                      )
+                                    : null,
                                 padding: widget.tv
                                     ? const EdgeInsets.fromLTRB(20, 12, 24, 34)
-                                    : const EdgeInsets.fromLTRB(8, 6, 16, 22),
+                                    : const EdgeInsets.fromLTRB(12, 8, 14, 14),
                                 child: Row(
                                   children: [
                                     if (widget.tv)
@@ -8045,29 +8087,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
                                         ),
                                       )
                                     else
-                                      IconButton(
-                                        tooltip: 'Indietro',
-                                        onPressed: () => Navigator.pop(context),
-                                        icon: const Icon(
-                                          Icons.arrow_back_rounded,
-                                          size: 24,
-                                        ),
-                                        style: IconButton.styleFrom(
-                                          backgroundColor: Colors.black
-                                              .withValues(alpha: .34),
-                                          foregroundColor: Colors.white,
-                                          minimumSize: const Size(46, 46),
-                                          maximumSize: const Size(46, 46),
-                                          padding: EdgeInsets.zero,
-                                          shape: const CircleBorder(),
-                                          side: BorderSide(
-                                            color: Colors.white.withValues(
-                                              alpha: .16,
-                                            ),
-                                          ),
-                                        ),
+                                      controlButton(
+                                        Icons.arrow_back_rounded,
+                                        'Indietro',
+                                        () => Navigator.pop(context),
                                       ),
-                                    const SizedBox(width: 6),
+                                    const SizedBox(width: 8),
                                     Expanded(
                                       child: Row(
                                         mainAxisAlignment:
@@ -8076,7 +8101,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
                                           if (logo != null)
                                             Flexible(
                                               child: SizedBox(
-                                                height: 40,
+                                                height: widget.tv ? 40 : 32,
                                                 child: Artwork(
                                                   url: logo,
                                                   headers: headers,
@@ -8112,13 +8137,15 @@ class _PlaybackPageState extends State<PlaybackPage> {
                                               ),
                                             ),
                                           const SizedBox(width: 10),
-                                          controlButton(
-                                            Icons.tune_rounded,
-                                            'Esperienza',
-                                            experienceDialog,
-                                            focusNode: experienceFocus,
-                                          ),
-                                          const SizedBox(width: 4),
+                                          if (widget.tv) ...[
+                                            controlButton(
+                                              Icons.tune_rounded,
+                                              'Esperienza',
+                                              experienceDialog,
+                                              focusNode: experienceFocus,
+                                            ),
+                                            const SizedBox(width: 4),
+                                          ],
                                           Row(
                                             mainAxisSize: MainAxisSize.min,
                                             children: [
@@ -8168,23 +8195,52 @@ class _PlaybackPageState extends State<PlaybackPage> {
                                   ),
                                 ),
                               Container(
-                                decoration: const BoxDecoration(
-                                  gradient: LinearGradient(
-                                    begin: Alignment.bottomCenter,
-                                    end: Alignment.topCenter,
-                                    colors: [
-                                      Color(0xf0000000),
-                                      Color(0x99000000),
-                                      Colors.transparent,
-                                    ],
-                                    stops: [0, .55, 1],
-                                  ),
-                                ),
+                                margin: widget.tv
+                                    ? EdgeInsets.zero
+                                    : const EdgeInsets.fromLTRB(10, 0, 10, 8),
+                                decoration: widget.tv
+                                    ? const BoxDecoration(
+                                        gradient: LinearGradient(
+                                          begin: Alignment.bottomCenter,
+                                          end: Alignment.topCenter,
+                                          colors: [
+                                            Color(0xf0000000),
+                                            Color(0x99000000),
+                                            Colors.transparent,
+                                          ],
+                                          stops: [0, .55, 1],
+                                        ),
+                                      )
+                                    : BoxDecoration(
+                                        borderRadius: BorderRadius.circular(28),
+                                        gradient: const LinearGradient(
+                                          begin: Alignment.topCenter,
+                                          end: Alignment.bottomCenter,
+                                          colors: [
+                                            Color(0xd91b1926),
+                                            Color(0xd90c0b12),
+                                          ],
+                                        ),
+                                        border: Border.all(
+                                          color: Colors.white.withValues(
+                                            alpha: .14,
+                                          ),
+                                        ),
+                                        boxShadow: [
+                                          BoxShadow(
+                                            color: Colors.black.withValues(
+                                              alpha: .45,
+                                            ),
+                                            blurRadius: 24,
+                                            offset: const Offset(0, 10),
+                                          ),
+                                        ],
+                                      ),
                                 padding: EdgeInsets.fromLTRB(
-                                  widget.tv ? 36 : 24,
-                                  widget.tv ? 64 : 32,
-                                  widget.tv ? 36 : 24,
-                                  widget.tv ? 20 : 16,
+                                  widget.tv ? 36 : 16,
+                                  widget.tv ? 64 : 14,
+                                  widget.tv ? 36 : 16,
+                                  widget.tv ? 20 : 14,
                                 ),
                                 child: Column(
                                   mainAxisSize: MainAxisSize.min,
@@ -8426,45 +8482,62 @@ class _PlaybackPageState extends State<PlaybackPage> {
                                               ),
                                             ],
                                           );
+                                          final tune = controlButton(
+                                            Icons.tune_rounded,
+                                            'Esperienza',
+                                            experienceDialog,
+                                          );
+                                          final toolButtons = [
+                                            controlButton(
+                                              Icons.audiotrack_rounded,
+                                              'Audio',
+                                              () => tracks(true),
+                                            ),
+                                            controlButton(
+                                              Icons.subtitles_rounded,
+                                              'Sottotitoli',
+                                              () => tracks(false),
+                                            ),
+                                            controlButton(
+                                              Icons.high_quality_rounded,
+                                              'Qualità',
+                                              qualityDialog,
+                                            ),
+                                            if (CastController
+                                                .instance
+                                                .available)
+                                              controlButton(
+                                                Icons.cast_rounded,
+                                                'Trasmetti',
+                                                _castFromPlayer,
+                                              ),
+                                          ];
                                           final tools = Row(
                                             mainAxisSize: MainAxisSize.min,
                                             children: [
-                                              controlButton(
-                                                Icons.audiotrack_rounded,
-                                                'Audio',
-                                                () => tracks(true),
-                                              ),
-                                              const SizedBox(width: 10),
-                                              controlButton(
-                                                Icons.subtitles_rounded,
-                                                'Sottotitoli',
-                                                () => tracks(false),
-                                              ),
-                                              const SizedBox(width: 10),
-                                              controlButton(
-                                                Icons.high_quality_rounded,
-                                                'Qualità',
-                                                qualityDialog,
-                                              ),
-                                              if (CastController
-                                                  .instance
-                                                  .available) ...[
-                                                const SizedBox(width: 10),
-                                                controlButton(
-                                                  Icons.cast_rounded,
-                                                  'Trasmetti',
-                                                  _castFromPlayer,
-                                                ),
+                                              for (
+                                                var i = 0;
+                                                i < toolButtons.length;
+                                                i++
+                                              ) ...[
+                                                if (i > 0)
+                                                  const SizedBox(width: 10),
+                                                toolButtons[i],
                                               ],
                                             ],
                                           );
                                           if (constraints.maxWidth >= 680) {
                                             return SizedBox(
-                                              height: 62,
+                                              height: 64,
                                               child: Stack(
                                                 alignment: Alignment.center,
                                                 children: [
                                                   transport,
+                                                  Align(
+                                                    alignment:
+                                                        Alignment.centerLeft,
+                                                    child: tune,
+                                                  ),
                                                   Align(
                                                     alignment:
                                                         Alignment.centerRight,
@@ -8476,14 +8549,25 @@ class _PlaybackPageState extends State<PlaybackPage> {
                                           }
                                           return Padding(
                                             padding: const EdgeInsets.only(
-                                              top: 6,
+                                              top: 2,
                                             ),
                                             child: Column(
                                               mainAxisSize: MainAxisSize.min,
                                               children: [
                                                 transport,
-                                                const SizedBox(height: 14),
-                                                tools,
+                                                const SizedBox(height: 12),
+                                                Wrap(
+                                                  alignment:
+                                                      WrapAlignment.center,
+                                                  crossAxisAlignment:
+                                                      WrapCrossAlignment.center,
+                                                  spacing: 10,
+                                                  runSpacing: 10,
+                                                  children: [
+                                                    tune,
+                                                    ...toolButtons,
+                                                  ],
+                                                ),
                                               ],
                                             ),
                                           );
