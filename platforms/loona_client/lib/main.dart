@@ -25,15 +25,26 @@ import 'shared_settings.dart';
 import 'handoff.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-const ink = Color(0xff0b0d16);
-const panel = Color(0xff141724);
-const surface = Color(0xff1b1f30);
-const surfaceHigh = Color(0xff242941);
-const accent = Color(0xffb3a0ff);
-const mint = Color(0xff6dded6);
-const textMain = Color(0xfff3f1fb);
-const textMuted = Color(0xffa1a7b8);
-const line = Color(0x1fffffff);
+const ink = Color(0xff07080f);
+const panel = Color(0xff10121f);
+const surface = Color(0xff181b2e);
+const surfaceHigh = Color(0xff242843);
+const accent = Color(0xffb6a2ff);
+const mint = Color(0xff6fe3d8);
+const textMain = Color(0xfff5f3ff);
+const textMuted = Color(0xff9aa2b8);
+const line = Color(0x24ffffff);
+const accentGradient = LinearGradient(
+  begin: Alignment.topLeft,
+  end: Alignment.bottomRight,
+  colors: [Color(0xffe6ddff), accent, Color(0xff8d79ff)],
+);
+const glowShadow = BoxShadow(
+  color: Color(0x66b6a2ff),
+  blurRadius: 26,
+  spreadRadius: 1,
+  offset: Offset(0, 8),
+);
 final loonaRoutes = RouteObserver<PageRoute<dynamic>>();
 
 ThemeData loonaTheme() {
@@ -48,7 +59,7 @@ ThemeData loonaTheme() {
     outline: Color(0x33ffffff),
   );
   final rounded = RoundedRectangleBorder(
-    borderRadius: BorderRadius.circular(12),
+    borderRadius: BorderRadius.circular(14),
   );
   return base.copyWith(
     scaffoldBackgroundColor: ink,
@@ -97,32 +108,51 @@ ThemeData loonaTheme() {
     dialogTheme: DialogThemeData(
       backgroundColor: surface,
       surfaceTintColor: Colors.transparent,
-      elevation: 16,
+      elevation: 24,
       shadowColor: Colors.black,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(26),
         side: const BorderSide(color: line),
       ),
       titleTextStyle: const TextStyle(
-        fontSize: 20,
-        fontWeight: FontWeight.w700,
-        letterSpacing: -.2,
+        fontSize: 21,
+        fontWeight: FontWeight.w800,
+        letterSpacing: -.3,
         color: textMain,
       ),
       contentTextStyle: const TextStyle(
         fontSize: 14,
-        height: 1.45,
+        height: 1.5,
         color: textMuted,
+      ),
+    ),
+    tooltipTheme: TooltipThemeData(
+      decoration: BoxDecoration(
+        color: surfaceHigh,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: line),
+      ),
+      textStyle: const TextStyle(
+        color: textMain,
+        fontSize: 12.5,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+    bottomSheetTheme: const BottomSheetThemeData(
+      backgroundColor: panel,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         backgroundColor: accent,
         foregroundColor: ink,
-        minimumSize: const Size(0, 44),
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+        minimumSize: const Size(0, 46),
+        padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 13),
         shape: rounded,
-        textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+        textStyle: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
       ),
     ),
     textButtonTheme: TextButtonThemeData(
@@ -1436,8 +1466,9 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
           decoration: const BoxDecoration(
             gradient: RadialGradient(
               center: Alignment(0, -.65),
-              radius: 1.25,
-              colors: [Color(0xff1d1b3a), ink],
+              radius: 1.3,
+              colors: [Color(0xff231f52), Color(0xff0d0e1e), ink],
+              stops: [0, .55, 1],
             ),
           ),
           child: Center(
@@ -1448,9 +1479,29 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                 child: Container(
                   padding: const EdgeInsets.fromLTRB(28, 26, 28, 20),
                   decoration: BoxDecoration(
-                    color: panel.withValues(alpha: .92),
-                    borderRadius: BorderRadius.circular(22),
-                    border: Border.all(color: line),
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [
+                        surface.withValues(alpha: .96),
+                        panel.withValues(alpha: .96),
+                      ],
+                    ),
+                    borderRadius: BorderRadius.circular(28),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: .12),
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: .5),
+                        blurRadius: 40,
+                        offset: const Offset(0, 18),
+                      ),
+                      BoxShadow(
+                        color: accent.withValues(alpha: .14),
+                        blurRadius: 70,
+                      ),
+                    ],
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1652,13 +1703,33 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
             final active = section == name;
             return FocusTile(
               selected: active,
-              radius: 10,
+              radius: 14,
               focusScale: 1.02,
               onTap: () => setState(() => section = name),
-              child: Padding(
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
                 padding: EdgeInsets.symmetric(
-                  horizontal: side ? 10 : 12,
+                  horizontal: side ? 12 : 14,
                   vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  gradient: active
+                      ? LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            accent.withValues(alpha: .24),
+                            accent.withValues(alpha: .06),
+                          ],
+                        )
+                      : null,
+                  border: Border.all(
+                    color: active
+                        ? accent.withValues(alpha: .32)
+                        : Colors.transparent,
+                  ),
                 ),
                 child: Row(
                   mainAxisSize: side ? MainAxisSize.max : MainAxisSize.min,
@@ -1901,65 +1972,106 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                   ),
                 )
               : phone
-              ? SafeArea(
-                  bottom: false,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
-                    child: Row(
-                      children: [
-                        const Image(
-                          image: AssetImage('assets/branding/loona-icon.png'),
-                          width: 30,
-                          height: 30,
-                        ),
-                        const SizedBox(width: 8),
-                        const Text(
-                          'Loona',
-                          style: TextStyle(
-                            fontSize: 22,
-                            color: accent,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -.4,
+              ? DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: panel.withValues(alpha: .92),
+                    border: Border(bottom: BorderSide(color: line)),
+                  ),
+                  child: SafeArea(
+                    bottom: false,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 10, 8),
+                      child: Row(
+                        children: [
+                          const Image(
+                            image: AssetImage('assets/branding/loona-icon.png'),
+                            width: 32,
+                            height: 32,
                           ),
-                        ),
-                        const Spacer(),
-                        AnimatedBuilder(
-                          animation: CastController.instance,
-                          builder: (context, _) {
-                            final cast = CastController.instance;
-                            if (!cast.available) {
-                              return const SizedBox.shrink();
-                            }
-                            return IconButton(
-                              tooltip: 'Trasmetti su TV',
-                              onPressed: () => showCastPicker(
-                                context,
-                                onPick: (device) async {
-                                  if (!mounted) return;
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text(
-                                        'Collegato a ${device.friendlyName}',
+                          const SizedBox(width: 10),
+                          ShaderMask(
+                            shaderCallback: (bounds) => const LinearGradient(
+                              colors: [textMain, accent, mint],
+                            ).createShader(bounds),
+                            blendMode: BlendMode.srcIn,
+                            child: const Text(
+                              'Loona',
+                              style: TextStyle(
+                                fontSize: 24,
+                                color: Colors.white,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -.6,
+                              ),
+                            ),
+                          ),
+                          const Spacer(),
+                          AnimatedBuilder(
+                            animation: CastController.instance,
+                            builder: (context, _) {
+                              final cast = CastController.instance;
+                              if (!cast.available) {
+                                return const SizedBox.shrink();
+                              }
+                              return Padding(
+                                padding: const EdgeInsets.only(right: 6),
+                                child: IconButton(
+                                  tooltip: 'Trasmetti su TV',
+                                  onPressed: () => showCastPicker(
+                                    context,
+                                    onPick: (device) async {
+                                      if (!mounted) return;
+                                      ScaffoldMessenger.of(
+                                        context,
+                                      ).showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            'Collegato a ${device.friendlyName}',
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                  style: IconButton.styleFrom(
+                                    backgroundColor: Colors.white.withValues(
+                                      alpha: .07,
+                                    ),
+                                    shape: const CircleBorder(),
+                                    side: BorderSide(
+                                      color: Colors.white.withValues(
+                                        alpha: .12,
                                       ),
                                     ),
-                                  );
-                                },
+                                  ),
+                                  icon: Icon(
+                                    cast.connected
+                                        ? Icons.cast_connected_rounded
+                                        : Icons.cast_rounded,
+                                    size: 21,
+                                    color: cast.connected ? accent : textMain,
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                          IconButton(
+                            tooltip: 'Altro',
+                            onPressed: showPhoneMenu,
+                            style: IconButton.styleFrom(
+                              backgroundColor: Colors.white.withValues(
+                                alpha: .07,
                               ),
-                              icon: Icon(
-                                cast.connected
-                                    ? Icons.cast_connected_rounded
-                                    : Icons.cast_rounded,
-                                color: cast.connected ? accent : textMain,
+                              shape: const CircleBorder(),
+                              side: BorderSide(
+                                color: Colors.white.withValues(alpha: .12),
                               ),
-                            );
-                          },
-                        ),
-                        IconButton(
-                          tooltip: 'Altro',
-                          onPressed: showPhoneMenu,
-                          icon: const Icon(Icons.more_vert_rounded),
-                        ),
-                      ],
+                            ),
+                            icon: const Icon(
+                              Icons.more_horiz_rounded,
+                              size: 22,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 )
@@ -2200,78 +2312,135 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
             );
           }
           if (phone) {
-            final phoneNav = Container(
-              decoration: const BoxDecoration(
-                color: panel,
-                border: Border(top: BorderSide(color: line)),
-              ),
-              child: SafeArea(
-                top: false,
-                child: Row(
-                  children: [
-                    for (int i = 0; i < nav.length; i++)
-                      Expanded(
-                        child: FocusTile(
-                          radius: 12,
-                          focusScale: 1.0,
-                          onTap: () => setState(() => section = nav[i]),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  [
-                                    Icons.home_rounded,
-                                    Icons.movie_rounded,
-                                    Icons.tv_rounded,
-                                  ][i],
-                                  size: 24,
-                                  color: section == nav[i] ? accent : textMuted,
+            final phoneNav = SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+                child: Container(
+                  height: 66,
+                  decoration: BoxDecoration(
+                    color: panel.withValues(alpha: .96),
+                    borderRadius: BorderRadius.circular(26),
+                    border: Border.all(color: line),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: .5),
+                        blurRadius: 26,
+                        offset: const Offset(0, 10),
+                      ),
+                      BoxShadow(
+                        color: accent.withValues(alpha: .10),
+                        blurRadius: 36,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    children: [
+                      for (int i = 0; i < nav.length; i++)
+                        Expanded(
+                          child: FocusTile(
+                            radius: 20,
+                            focusScale: 1.0,
+                            onTap: () => setState(() => section = nav[i]),
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 200),
+                              curve: Curves.easeOutCubic,
+                              margin: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(18),
+                                gradient: section == nav[i]
+                                    ? LinearGradient(
+                                        begin: Alignment.topCenter,
+                                        end: Alignment.bottomCenter,
+                                        colors: [
+                                          accent.withValues(alpha: .28),
+                                          accent.withValues(alpha: .08),
+                                        ],
+                                      )
+                                    : null,
+                                border: Border.all(
+                                  color: section == nav[i]
+                                      ? accent.withValues(alpha: .40)
+                                      : Colors.transparent,
                                 ),
-                                const SizedBox(height: 3),
-                                Text(
-                                  nav[i],
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    fontWeight: section == nav[i]
-                                        ? FontWeight.w700
-                                        : FontWeight.w500,
+                                boxShadow: section == nav[i]
+                                    ? [
+                                        BoxShadow(
+                                          color: accent.withValues(alpha: .22),
+                                          blurRadius: 18,
+                                        ),
+                                      ]
+                                    : null,
+                              ),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(
+                                    [
+                                      Icons.home_rounded,
+                                      Icons.movie_rounded,
+                                      Icons.tv_rounded,
+                                    ][i],
+                                    size: 23,
                                     color: section == nav[i]
-                                        ? textMain
+                                        ? accent
                                         : textMuted,
                                   ),
-                                ),
-                              ],
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    nav[i],
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: section == nav[i]
+                                          ? FontWeight.w700
+                                          : FontWeight.w500,
+                                      color: section == nav[i]
+                                          ? textMain
+                                          : textMuted,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             );
-            return Column(
-              children: [
-                DecoratedBox(
-                  decoration: const BoxDecoration(
-                    color: panel,
-                    border: Border(bottom: BorderSide(color: line)),
-                  ),
-                  child: navigation,
+            return DecoratedBox(
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0xff13152a), ink],
                 ),
-                Expanded(child: content),
-                phoneNav,
-              ],
+              ),
+              child: Column(
+                children: [
+                  navigation,
+                  Expanded(child: content),
+                  phoneNav,
+                ],
+              ),
             );
           }
           return side
               ? Row(
                   children: [
                     Container(
-                      width: 226,
+                      width: 232,
                       decoration: const BoxDecoration(
-                        color: panel,
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [panel, Color(0xff0a0b15)],
+                        ),
                         border: Border(right: BorderSide(color: line)),
                       ),
                       child: navigation,
@@ -2597,26 +2766,41 @@ class SectionTitle extends StatelessWidget {
     child: Row(
       children: [
         Container(
-          width: 4,
-          height: 18,
+          width: 3.5,
+          height: 20,
           decoration: BoxDecoration(
             gradient: const LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
               colors: [accent, mint],
             ),
-            borderRadius: BorderRadius.circular(2),
+            borderRadius: BorderRadius.circular(4),
+            boxShadow: [
+              BoxShadow(color: accent.withValues(alpha: .55), blurRadius: 12),
+            ],
           ),
         ),
-        const SizedBox(width: 10),
+        const SizedBox(width: 12),
+        Text(
+          title,
+          style: const TextStyle(
+            fontSize: 22,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -.35,
+            color: textMain,
+          ),
+        ),
+        const SizedBox(width: 14),
         Expanded(
-          child: Text(
-            title,
-            style: const TextStyle(
-              fontSize: 21,
-              fontWeight: FontWeight.w700,
-              letterSpacing: -.2,
-              color: textMain,
+          child: Container(
+            height: 1,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [
+                  Colors.white.withValues(alpha: .16),
+                  Colors.white.withValues(alpha: 0),
+                ],
+              ),
             ),
           ),
         ),
@@ -2780,6 +2964,173 @@ class _LibraryGridState extends State<LibraryGrid> {
     ),
   );
 
+  void playHero(LoonaItem item) {
+    if (item.external || !['Movie', 'Episode'].contains(item.type)) {
+      open(item);
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => PlaybackPage(item: item, emby: emby, tv: false),
+      ),
+    );
+  }
+
+  Widget heroAction(
+    IconData icon,
+    String label,
+    VoidCallback onTap, {
+    bool primary = false,
+  }) => FocusTile(
+    radius: 999,
+    onTap: onTap,
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(999),
+        gradient: primary ? accentGradient : null,
+        color: primary ? null : Colors.white.withValues(alpha: .10),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: primary ? .45 : .20),
+        ),
+        boxShadow: primary ? const [glowShadow] : null,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: primary ? 22 : 18, color: primary ? ink : textMain),
+          const SizedBox(width: 7),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: primary ? 15 : 13.5,
+              fontWeight: FontWeight.w700,
+              color: primary ? ink : textMain,
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget phoneHero(LoonaItem item) => SizedBox(
+    height: 340,
+    child: Stack(
+      fit: StackFit.expand,
+      children: [
+        Artwork(
+          url: emby.image(item, 'Backdrop') ?? emby.image(item, 'Primary'),
+          alternate: catalogArtwork(item.imdb, 'background'),
+          headers: item.external ? null : emby.headers,
+          fallback: const ColoredBox(
+            color: panel,
+            child: Center(
+              child: Icon(
+                Icons.movie_rounded,
+                size: 56,
+                color: Color(0x33b6a2ff),
+              ),
+            ),
+          ),
+        ),
+        const DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0x0007080f), Color(0x6607080f), ink],
+              stops: [0, .5, 1],
+            ),
+          ),
+        ),
+        const DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.centerLeft,
+              end: Alignment.centerRight,
+              colors: [Color(0xaa07080f), Color(0x0007080f)],
+            ),
+          ),
+        ),
+        Positioned(
+          left: 20,
+          right: 20,
+          bottom: 16,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: .10),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: .16),
+                  ),
+                ),
+                child: const Text(
+                  'IN EVIDENZA',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 1.3,
+                    color: accent,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                item.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 30,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -.7,
+                  height: 1.05,
+                  color: textMain,
+                  shadows: [Shadow(color: Color(0xcc000000), blurRadius: 16)],
+                ),
+              ),
+              const SizedBox(height: 7),
+              Text(
+                heroMeta(item),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xffdcd8f5),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  heroAction(
+                    Icons.play_arrow_rounded,
+                    item.resume > 0 ? 'Riprendi' : 'Riproduci',
+                    () => playHero(item),
+                    primary: true,
+                  ),
+                  const SizedBox(width: 10),
+                  heroAction(
+                    Icons.info_outline_rounded,
+                    'Dettagli',
+                    () => open(item),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+
   List<Widget> recentShelf(
     String title,
     List<LoonaItem> values, {
@@ -2848,7 +3199,10 @@ class _LibraryGridState extends State<LibraryGrid> {
   }
 
   List<Widget> _slivers(BuildContext context) {
+    final hero = heroItem;
     return [
+      if (!tv && widget.title == 'Home' && hero != null)
+        SliverToBoxAdapter(child: phoneHero(hero)),
       if (widget.continueWatching.isNotEmpty) ...[
         SliverToBoxAdapter(
           child: SectionTitle(
@@ -2892,7 +3246,7 @@ class _LibraryGridState extends State<LibraryGrid> {
               ? const EdgeInsets.fromLTRB(44, 18, 44, 10)
               : const EdgeInsets.fromLTRB(22, 28, 22, 14),
           child: Text(
-            widget.title,
+            widget.title == 'Home' ? 'Esplora la libreria' : widget.title,
             style: TextStyle(
               fontSize: tv ? 21 : 26,
               fontWeight: FontWeight.w800,
@@ -3004,21 +3358,32 @@ class ResumeTile extends StatelessWidget {
     return SizedBox(
       width: tv ? 262 : 222,
       child: FocusTile(
-        radius: 12,
+        radius: 18,
         onTap: onTap,
         onFocus: onFocus,
         autofocus: autofocus,
         child: Container(
-          padding: const EdgeInsets.all(8),
+          padding: const EdgeInsets.all(9),
           decoration: BoxDecoration(
-            color: surface,
-            borderRadius: BorderRadius.circular(10),
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [surface, panel],
+            ),
+            borderRadius: BorderRadius.circular(16),
             border: Border.all(color: line),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: .35),
+                blurRadius: 16,
+                offset: const Offset(0, 6),
+              ),
+            ],
           ),
           child: Row(
             children: [
               ClipRRect(
-                borderRadius: BorderRadius.circular(7),
+                borderRadius: BorderRadius.circular(11),
                 child: SizedBox(
                   width: tv ? 88 : 74,
                   height: tv ? 124 : 110,
@@ -3200,63 +3565,114 @@ class TitleTile extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         FocusTile(
-          radius: 12,
+          radius: 16,
           onTap: onTap,
           onFocus: onFocus,
           autofocus: autofocus,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(9),
-            child: AspectRatio(
-              aspectRatio: posterAspect,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  RepaintBoundary(
-                    child: Artwork(
-                      url: emby.image(item, 'Primary'),
-                      alternate: catalogArtwork(item.imdb, 'poster'),
-                      headers: item.external ? null : emby.headers,
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: Colors.white.withValues(alpha: .10)),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: .42),
+                  blurRadius: 16,
+                  offset: const Offset(0, 7),
+                ),
+              ],
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(13),
+              child: AspectRatio(
+                aspectRatio: posterAspect,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    RepaintBoundary(
+                      child: Artwork(
+                        url: emby.image(item, 'Primary'),
+                        alternate: catalogArtwork(item.imdb, 'poster'),
+                        headers: item.external ? null : emby.headers,
+                      ),
                     ),
-                  ),
-                  if (unplayed > 0)
-                    Positioned(
-                      top: 6,
-                      right: 6,
-                      child: Container(
-                        constraints: const BoxConstraints(minWidth: 28),
-                        height: 28,
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: accent,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: Colors.black38),
-                        ),
-                        child: Text(
-                          '$unplayed',
-                          style: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w800,
-                            color: ink,
+                    const Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      height: 64,
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.bottomCenter,
+                              end: Alignment.topCenter,
+                              colors: [Color(0xb3000000), Color(0x00000000)],
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  if (fraction > 0)
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      child: SizedBox(
-                        height: 4,
-                        child: LinearProgressIndicator(
-                          value: fraction,
-                          backgroundColor: Colors.black45,
-                          color: accent,
+                    if (unplayed > 0)
+                      Positioned(
+                        top: 7,
+                        right: 7,
+                        child: Container(
+                          constraints: const BoxConstraints(minWidth: 28),
+                          height: 26,
+                          padding: const EdgeInsets.symmetric(horizontal: 7),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            gradient: accentGradient,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: .55),
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: accent.withValues(alpha: .45),
+                                blurRadius: 12,
+                                offset: const Offset(0, 3),
+                              ),
+                            ],
+                          ),
+                          child: Text(
+                            '$unplayed',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              color: ink,
+                            ),
+                          ),
                         ),
                       ),
-                    ),
-                ],
+                    if (fraction > 0)
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        child: SizedBox(
+                          height: 4,
+                          child: LayoutBuilder(
+                            builder: (_, constraints) => Stack(
+                              children: [
+                                Container(
+                                  color: Colors.black.withValues(alpha: .5),
+                                ),
+                                Container(
+                                  width: constraints.maxWidth * fraction,
+                                  decoration: const BoxDecoration(
+                                    gradient: LinearGradient(
+                                      colors: [accent, mint],
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -3274,10 +3690,11 @@ class TitleTile extends StatelessWidget {
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                    fontWeight: FontWeight.w600,
-                    fontSize: 14,
-                    height: 1.25,
-                    color: Color(0xebf3f1fb),
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14.5,
+                    height: 1.22,
+                    letterSpacing: -.1,
+                    color: textMain,
                   ),
                 ),
                 const SizedBox(height: 3),
@@ -4216,9 +4633,17 @@ class _DetailPageState extends State<DetailPage>
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
             decoration: BoxDecoration(
-              color: surface,
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Colors.white.withValues(alpha: .09),
+                  Colors.white.withValues(alpha: .03),
+                ],
+              ),
+              color: surface.withValues(alpha: .55),
               borderRadius: BorderRadius.circular(999),
-              border: Border.all(color: line),
+              border: Border.all(color: Colors.white.withValues(alpha: .13)),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -4377,11 +4802,19 @@ class _DetailPageState extends State<DetailPage>
         ? '$label · ${rating.toStringAsFixed(0)}%'
         : '$label · ${rating.toStringAsFixed(1)}/10';
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
       decoration: BoxDecoration(
-        color: surface,
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Colors.white.withValues(alpha: .09),
+            Colors.white.withValues(alpha: .03),
+          ],
+        ),
+        color: surface.withValues(alpha: .55),
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: line),
+        border: Border.all(color: Colors.white.withValues(alpha: .13)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -4417,29 +4850,46 @@ class _DetailPageState extends State<DetailPage>
   );
 
   Widget _sectionTitle(String value) => Padding(
-    padding: const EdgeInsets.only(top: 26, bottom: 12),
+    padding: const EdgeInsets.only(top: 28, bottom: 12),
     child: Row(
       children: [
         Container(
-          width: 4,
-          height: 18,
+          width: 3.5,
+          height: 20,
           decoration: BoxDecoration(
             gradient: const LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
               colors: [accent, mint],
             ),
-            borderRadius: BorderRadius.circular(2),
+            borderRadius: BorderRadius.circular(4),
+            boxShadow: [
+              BoxShadow(color: accent.withValues(alpha: .55), blurRadius: 12),
+            ],
           ),
         ),
-        const SizedBox(width: 10),
+        const SizedBox(width: 12),
         Text(
           value,
           style: const TextStyle(
-            fontSize: 20,
-            fontWeight: FontWeight.w700,
-            letterSpacing: -.2,
+            fontSize: 22,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -.35,
             color: textMain,
+          ),
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Container(
+            height: 1,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [
+                  Colors.white.withValues(alpha: .16),
+                  Colors.white.withValues(alpha: 0),
+                ],
+              ),
+            ),
           ),
         ),
       ],
@@ -4480,12 +4930,16 @@ class _DetailPageState extends State<DetailPage>
     child: Container(
       padding: widget.tv
           ? const EdgeInsets.symmetric(horizontal: 18, vertical: 12)
-          : const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          : const EdgeInsets.symmetric(horizontal: 22, vertical: 13),
       constraints: widget.tv ? const BoxConstraints(minWidth: 104) : null,
       decoration: BoxDecoration(
-        color: primary ? accent : surface,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: primary ? Colors.transparent : line),
+        gradient: primary ? accentGradient : null,
+        color: primary ? null : Colors.white.withValues(alpha: .07),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: primary ? .45 : .14),
+        ),
+        boxShadow: primary ? const [glowShadow] : null,
       ),
       child: widget.tv
           ? Column(
@@ -4562,8 +5016,8 @@ class _DetailPageState extends State<DetailPage>
                       gradient: LinearGradient(
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
-                        colors: [Color(0x33000000), Color(0x8c0b0d16), ink],
-                        stops: [0, .5, 1],
+                        colors: [Color(0x22000000), Color(0x9910121f), ink],
+                        stops: [0, .48, 1],
                       ),
                     ),
                   ),
@@ -4593,15 +5047,23 @@ class _DetailPageState extends State<DetailPage>
                                   ),
                                 ),
                               )
-                            : IconButton.filled(
+                            : IconButton(
                                 onPressed: () => Navigator.of(context).pop(),
                                 style: IconButton.styleFrom(
                                   backgroundColor: Colors.black.withValues(
-                                    alpha: .45,
+                                    alpha: .42,
                                   ),
                                   foregroundColor: Colors.white,
+                                  minimumSize: const Size(44, 44),
+                                  shape: const CircleBorder(),
+                                  side: BorderSide(
+                                    color: Colors.white.withValues(alpha: .22),
+                                  ),
                                 ),
-                                icon: const Icon(Icons.arrow_back_rounded),
+                                icon: const Icon(
+                                  Icons.arrow_back_rounded,
+                                  size: 22,
+                                ),
                               ),
                       ),
                     ),
@@ -4648,10 +5110,10 @@ class _DetailPageState extends State<DetailPage>
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: widget.tv ? 28 : 34,
+                          fontSize: widget.tv ? 28 : 36,
                           fontWeight: FontWeight.w800,
-                          letterSpacing: -.5,
-                          height: 1.1,
+                          letterSpacing: -.8,
+                          height: 1.08,
                         ),
                       ),
                       const SizedBox(height: 6),
