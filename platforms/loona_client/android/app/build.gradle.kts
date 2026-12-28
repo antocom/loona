@@ -58,3 +58,12 @@ android {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // Media3 ExoPlayer: the native Android TV player engine, the same family
+    // of engine used by the official Emby app. It plays direct streams and
+    // HLS transcodes with hardware decoding and a quick first frame.
+    implementation("androidx.media3:media3-exoplayer:1.5.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
+    implementation("androidx.media3:media3-ui:1.5.1")
+}

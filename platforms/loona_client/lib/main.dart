@@ -12,6 +12,8 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'cast_support.dart';
+import 'tv_playback_page.dart';
+import 'loona_brand.dart';
 import 'catalog.dart';
 import 'release_updates.dart';
 import 'subtitle_timing.dart';
@@ -201,6 +203,10 @@ ThemeData loonaTheme() {
 const tvCanvasWidth = 1280.0;
 const tvCanvasHeight = 720.0;
 
+/// True while the native TV video surface is on screen: the player draws the
+/// video at the real screen size and scales only its Flutter controls.
+final ValueNotifier<bool> tvFullscreenVideo = ValueNotifier(false);
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
@@ -239,21 +245,29 @@ class LoonaApp extends StatelessWidget {
       // TV screens report different logical sizes (960x540 on 1080p sets,
       // 1920x1080 on 4K sets). Always lay out on the same 1280x720 canvas
       // and scale it uniformly, so every TV gets the same proportions.
-      return ColoredBox(
-        color: ink,
-        child: FittedBox(
-          fit: BoxFit.contain,
-          child: SizedBox(
-            width: tvCanvasWidth,
-            height: tvCanvasHeight,
-            child: MediaQuery(
-              data: MediaQuery.of(context).copyWith(
-                size: const Size(tvCanvasWidth, tvCanvasHeight),
+      // The native video player runs on the real screen and scales its own
+      // Flutter controls instead.
+      return ValueListenableBuilder<bool>(
+        valueListenable: tvFullscreenVideo,
+        builder: (context, fullscreen, _) {
+          if (fullscreen) return child;
+          return ColoredBox(
+            color: ink,
+            child: FittedBox(
+              fit: BoxFit.contain,
+              child: SizedBox(
+                width: tvCanvasWidth,
+                height: tvCanvasHeight,
+                child: MediaQuery(
+                  data: MediaQuery.of(context).copyWith(
+                    size: const Size(tvCanvasWidth, tvCanvasHeight),
+                  ),
+                  child: child,
+                ),
               ),
-              child: child,
             ),
-          ),
-        ),
+          );
+        },
       );
     },
     home: const LibraryPage(),
@@ -967,7 +981,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       });
       await Navigator.of(context).push(
         MaterialPageRoute(
-          builder: (_) => PlaybackPage(
+          builder: (_) => playbackScreen(
             item: item,
             emby: emby,
             tv: tv,
@@ -1216,7 +1230,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         : uri.host;
     await Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => PlaybackPage(
+        builder: (_) => playbackScreen(
           item: LoonaItem(
             id: 'link:${uri.host}',
             title: name,
@@ -1672,40 +1686,17 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Row(
-                        children: [
-                          Image.asset(
-                            'assets/branding/loona-icon.png',
-                            width: 54,
-                            height: 54,
-                          ),
-                          const SizedBox(width: 14),
-                          const Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Loona',
-                                  style: TextStyle(
-                                    fontSize: 34,
-                                    height: 1.05,
-                                    fontWeight: FontWeight.w800,
-                                    letterSpacing: -.6,
-                                    color: accent,
-                                  ),
-                                ),
-                                SizedBox(height: 4),
-                                Text(
-                                  'Connetti il tuo server Emby',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    color: textMuted,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
+                      const Align(
+                        alignment: Alignment.centerLeft,
+                        child: LoonaBrand(markSize: 54, fontSize: 34),
+                      ),
+                      const SizedBox(height: 8),
+                      const Padding(
+                        padding: EdgeInsets.only(left: 4),
+                        child: Text(
+                          'Connetti il tuo server Emby',
+                          style: TextStyle(fontSize: 13, color: textMuted),
+                        ),
                       ),
                       const SizedBox(height: 26),
                       if (savedServers.isNotEmpty) ...[
@@ -1979,24 +1970,9 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                   children: [
                     const Padding(
                       padding: EdgeInsets.fromLTRB(18, 20, 18, 18),
-                      child: Row(
-                        children: [
-                          Image(
-                            image: AssetImage('assets/branding/loona-icon.png'),
-                            width: 36,
-                            height: 36,
-                          ),
-                          SizedBox(width: 10),
-                          Text(
-                            'Loona',
-                            style: TextStyle(
-                              fontSize: 28,
-                              color: accent,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: -.5,
-                            ),
-                          ),
-                        ],
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: LoonaBrand(markSize: 36, fontSize: 28),
                       ),
                     ),
                     Padding(
@@ -2084,23 +2060,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              const Image(
-                                image: AssetImage(
-                                  'assets/branding/loona-icon.png',
-                                ),
-                                width: 30,
-                                height: 30,
-                              ),
-                              const SizedBox(width: 8),
-                              const Text(
-                                'Loona',
-                                style: TextStyle(
-                                  fontSize: 21,
-                                  color: accent,
-                                  fontWeight: FontWeight.w800,
-                                  letterSpacing: -.4,
-                                ),
-                              ),
+                              const LoonaBrand(markSize: 30, fontSize: 21),
                             ],
                           ),
                         ),
@@ -2163,27 +2123,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                       padding: const EdgeInsets.fromLTRB(16, 8, 10, 8),
                       child: Row(
                         children: [
-                          const Image(
-                            image: AssetImage('assets/branding/loona-icon.png'),
-                            width: 32,
-                            height: 32,
-                          ),
-                          const SizedBox(width: 10),
-                          ShaderMask(
-                            shaderCallback: (bounds) => const LinearGradient(
-                              colors: [textMain, accent, mint],
-                            ).createShader(bounds),
-                            blendMode: BlendMode.srcIn,
-                            child: const Text(
-                              'Loona',
-                              style: TextStyle(
-                                fontSize: 24,
-                                color: Colors.white,
-                                fontWeight: FontWeight.w800,
-                                letterSpacing: -.6,
-                              ),
-                            ),
-                          ),
+                          const LoonaBrand(markSize: 32, fontSize: 24),
                           const Spacer(),
                           AnimatedBuilder(
                             animation: CastController.instance,
@@ -2262,21 +2202,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                   ),
                   child: Row(
                     children: [
-                      const Image(
-                        image: AssetImage('assets/branding/loona-icon.png'),
-                        width: 30,
-                        height: 30,
-                      ),
-                      const SizedBox(width: 8),
-                      const Text(
-                        'Loona',
-                        style: TextStyle(
-                          fontSize: 21,
-                          color: accent,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -.4,
-                        ),
-                      ),
+                      const LoonaBrand(markSize: 30, fontSize: 21),
                       const SizedBox(width: 14),
                       for (int i = 0; i < nav.length; i++)
                         Padding(
@@ -4721,7 +4647,7 @@ class _DetailPageState extends State<DetailPage>
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) =>
-            PlaybackPage(item: item, emby: widget.emby, tv: widget.tv),
+            playbackScreen(item: item, emby: widget.emby, tv: widget.tv),
       ),
     );
   }
@@ -6254,6 +6180,20 @@ class PlayerTraversalPolicy extends FocusTraversalPolicy {
     Iterable<FocusNode> descendants,
     FocusNode currentNode,
   ) => descendants;
+}
+
+/// Picks the native ExoPlayer TV player on Android TV (Fire TV, Android TV,
+/// Bravia) and the media_kit player elsewhere.
+Widget playbackScreen({
+  required LoonaItem item,
+  required EmbyClient emby,
+  required bool tv,
+  double? startAt,
+}) {
+  if (tv && Platform.isAndroid) {
+    return TvPlaybackPage(item: item, emby: emby, startAt: startAt);
+  }
+  return PlaybackPage(item: item, emby: emby, tv: tv, startAt: startAt);
 }
 
 class PlaybackPage extends StatefulWidget {
@@ -8851,23 +8791,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
                                               ),
                                             ),
                                           const SizedBox(width: 10),
-                                          Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Image.asset(
-                                                'assets/branding/loona-icon.png',
-                                                width: 28,
-                                                height: 28,
-                                              ),
-                                              const SizedBox(width: 8),
-                                              const Text(
-                                                'Loona',
-                                                style: TextStyle(
-                                                  fontSize: 17,
-                                                  fontWeight: FontWeight.w700,
-                                                ),
-                                              ),
-                                            ],
+                                          const LoonaBrand(
+                                            markSize: 28,
+                                            fontSize: 18,
                                           ),
                                         ],
                                       ),

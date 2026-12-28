@@ -17,6 +17,7 @@ import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
@@ -154,5 +155,76 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.antocom.loona/tv_player")
+            .setMethodCallHandler { call, result ->
+                val args = call.arguments as? Map<*, *> ?: emptyMap<String, Any?>()
+                val id = args["id"] as? String
+                if (id.isNullOrEmpty()) {
+                    result.error("invalid_id", "Player id mancante", null)
+                    return@setMethodCallHandler
+                }
+                try {
+                    val controller = TvPlayerRegistry.controller(id, applicationContext)
+                    when (call.method) {
+                        "open" -> {
+                            controller.open(args)
+                            result.success(null)
+                        }
+                        "play" -> {
+                            controller.play()
+                            result.success(null)
+                        }
+                        "pause" -> {
+                            controller.pause()
+                            result.success(null)
+                        }
+                        "seekTo" -> {
+                            controller.seekTo((args["ms"] as? Number)?.toLong() ?: 0L)
+                            result.success(null)
+                        }
+                        "setRate" -> {
+                            controller.setRate((args["rate"] as? Number)?.toFloat() ?: 1f)
+                            result.success(null)
+                        }
+                        "setFill" -> {
+                            controller.setFill(args["fill"] == true)
+                            result.success(null)
+                        }
+                        "setSubtitle" -> {
+                            controller.setSubtitle((args["subtitleId"] as? String) ?: "off")
+                            result.success(null)
+                        }
+                        "setAudio" -> {
+                            controller.setAudio(
+                                args["language"] as? String,
+                                (args["occurrence"] as? Number)?.toInt() ?: 0,
+                            )
+                            result.success(null)
+                        }
+                        "release" -> {
+                            controller.release()
+                            TvPlayerRegistry.controllers.remove(id)
+                            result.success(null)
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (e: Exception) {
+                    result.error("player_error", e.message, null)
+                }
+            }
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, "com.antocom.loona/tv_player_events")
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    TvPlayerRegistry.eventSink = events
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    TvPlayerRegistry.eventSink = null
+                }
+            })
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            "com.antocom.loona/tv_player",
+            TvPlayerViewFactory(),
+        )
     }
 }
