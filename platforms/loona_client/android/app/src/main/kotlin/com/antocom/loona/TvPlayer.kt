@@ -36,22 +36,41 @@ object TvPlayerRegistry {
     fun controller(id: String, context: Context): TvPlayerController =
         controllers.getOrPut(id) { TvPlayerController(context.applicationContext, id) }
 
-    fun disposeView(id: String) {
-        views.remove(id)
-        controllers.remove(id)?.release()
+    fun viewCreated(playerId: String, viewId: String) {
+        controllers[playerId]?.onViewAvailable(viewId)
+    }
+
+    fun detachView(viewId: String) {
+        views.remove(viewId)
+        controllers.values.forEach { it.onViewDisposed(viewId) }
     }
 }
 
 class TvPlayerViewFactory : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
     override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
-        val id = ((args as? Map<*, *>)?.get("id") as? String) ?: ""
-        val view =
-            LayoutInflater.from(context).inflate(R.layout.loona_player_view, null) as PlayerView
+        val map = args as? Map<*, *>
+        val playerId = map?.get("id") as? String
+        val id =
+            ((map?.get("viewId") as? String)?.takeIf { it.isNotEmpty() } ?: playerId) ?: ""
+        // Android TV uses SurfaceView, the same output path as the official
+        // Emby app: it is composited by the system at full display resolution
+        // with exact frame timing, so playback is smooth. "texture" is the
+        // fallback for devices where a SurfaceView never shows a frame.
+        val texture = (map?.get("surface") as? String) == "texture"
+        val layout =
+            if (texture) R.layout.loona_player_texture_view else R.layout.loona_player_view
+        val view = LayoutInflater.from(context).inflate(layout, null) as PlayerView
+        // Subtitles are drawn by Flutter above the controls: turn off the
+        // native SubtitleView so every cue appears only once.
+        view.subtitleView?.visibility = View.GONE
         if (id.isNotEmpty()) TvPlayerRegistry.views[id] = view
+        if (!playerId.isNullOrEmpty() && id.isNotEmpty()) {
+            TvPlayerRegistry.viewCreated(playerId, id)
+        }
         return object : PlatformView {
             override fun getView(): View = view
             override fun dispose() {
-                if (id.isNotEmpty()) TvPlayerRegistry.disposeView(id)
+                if (id.isNotEmpty()) TvPlayerRegistry.detachView(id)
             }
         }
     }
@@ -65,6 +84,10 @@ class TvPlayerViewFactory : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
 class TvPlayerController(private val context: Context, private val id: String) {
     private var player: ExoPlayer? = null
     private var view: PlayerView? = null
+    private var viewId: String? = null
+    private var usingTexture = false
+    private var firstFrameRendered = false
+    private var resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
     private val handler = Handler(Looper.getMainLooper())
     private var pendingAudioLanguage: String? = null
     private var pendingAudioOccurrence = 0
@@ -92,12 +115,15 @@ class TvPlayerController(private val context: Context, private val id: String) {
         object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 when (state) {
-                    Player.STATE_BUFFERING ->
+                    Player.STATE_BUFFERING -> {
+                        handler.removeCallbacks(surfaceWatchdog)
                         emit(mapOf("type" to "buffering", "value" to true))
+                    }
                     Player.STATE_READY -> {
                         emit(mapOf("type" to "buffering", "value" to false))
                         val duration = player?.duration ?: 0L
                         if (duration > 0) emit(mapOf("type" to "duration", "ms" to duration))
+                        scheduleSurfaceWatchdog()
                     }
                     Player.STATE_ENDED -> emit(mapOf("type" to "ended"))
                 }
@@ -105,9 +131,13 @@ class TvPlayerController(private val context: Context, private val id: String) {
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 emit(mapOf("type" to "playing", "value" to isPlaying))
+                if (isPlaying) scheduleSurfaceWatchdog()
+                else handler.removeCallbacks(surfaceWatchdog)
             }
 
             override fun onRenderedFirstFrame() {
+                firstFrameRendered = true
+                handler.removeCallbacks(surfaceWatchdog)
                 emit(mapOf("type" to "firstFrame"))
             }
 
@@ -130,6 +160,29 @@ class TvPlayerController(private val context: Context, private val id: String) {
                 emit(mapOf("type" to "error", "message" to friendlyError(error)))
             }
         }
+
+    /**
+     * A SurfaceView that never presents a frame is a silent failure on some
+     * devices. When the player is ready and playing but no frame arrived, ask
+     * Flutter to rebuild the view with a TextureView.
+     */
+    private val surfaceWatchdog =
+        Runnable {
+            val current = player ?: return@Runnable
+            if (usingTexture || firstFrameRendered) return@Runnable
+            if (!current.playWhenReady || current.playbackState != Player.STATE_READY) {
+                return@Runnable
+            }
+            val hasVideo = current.currentTracks.groups.any { it.type == C.TRACK_TYPE_VIDEO }
+            if (!hasVideo) return@Runnable
+            emit(mapOf("type" to "surfaceFailed"))
+        }
+
+    private fun scheduleSurfaceWatchdog() {
+        if (usingTexture || firstFrameRendered) return
+        handler.removeCallbacks(surfaceWatchdog)
+        handler.postDelayed(surfaceWatchdog, 3500L)
+    }
 
     private fun emit(data: Map<String, Any?>) {
         val payload = HashMap<String, Any?>(data)
@@ -185,6 +238,9 @@ class TvPlayerController(private val context: Context, private val id: String) {
         pendingSubtitleId = (args["subtitleId"] as? String) ?: "off"
         audioApplied = pendingAudioLanguage == null
         textApplied = false
+        usingTexture = args["surface"] == "texture"
+        firstFrameRendered = false
+        viewId = (args["viewId"] as? String)?.takeIf { it.isNotEmpty() } ?: id
         exo.setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
@@ -196,21 +252,45 @@ class TvPlayerController(private val context: Context, private val id: String) {
         val rate = (args["rate"] as? Number)?.toFloat() ?: 1f
         exo.setPlaybackSpeed(rate.coerceIn(0.25f, 4f))
 
-        val attached = TvPlayerRegistry.views[id]
-        if (attached != null) {
-            view = attached
-            attached.player = exo
-            attached.keepScreenOn = true
-            attached.resizeMode =
-                if (args["fill"] == true) AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                else AspectRatioFrameLayout.RESIZE_MODE_FIT
-        }
+        resizeMode =
+            if (args["fill"] == true) AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            else AspectRatioFrameLayout.RESIZE_MODE_FIT
+        val attached = viewId?.let { TvPlayerRegistry.views[it] }
+        if (attached != null) attach(attached, exo)
         val startMs = (args["startMs"] as? Number)?.toLong() ?: 0L
         exo.setMediaSource(source, startMs.coerceAtLeast(0L))
         exo.playWhenReady = true
         exo.prepare()
         handler.removeCallbacks(ticker)
         handler.post(ticker)
+    }
+
+    private fun attach(target: PlayerView, exo: ExoPlayer) {
+        view = target
+        target.subtitleView?.visibility = View.GONE
+        target.keepScreenOn = true
+        target.setKeepContentOnPlayerReset(true)
+        target.resizeMode = resizeMode
+        target.player = exo
+    }
+
+    /** Called when a platform view is created after open() was already sent. */
+    fun onViewAvailable(createdViewId: String) {
+        if (viewId != createdViewId) return
+        val target = TvPlayerRegistry.views[createdViewId] ?: return
+        val current = player
+        if (current != null) {
+            attach(target, current)
+        } else {
+            view = target
+            target.resizeMode = resizeMode
+        }
+    }
+
+    fun onViewDisposed(disposedViewId: String) {
+        if (viewId != disposedViewId) return
+        view?.player = null
+        view = null
     }
 
     fun play() {
@@ -230,9 +310,10 @@ class TvPlayerController(private val context: Context, private val id: String) {
     }
 
     fun setFill(fill: Boolean) {
-        view?.resizeMode =
+        resizeMode =
             if (fill) AspectRatioFrameLayout.RESIZE_MODE_ZOOM
             else AspectRatioFrameLayout.RESIZE_MODE_FIT
+        view?.resizeMode = resizeMode
     }
 
     fun setSubtitle(subtitleId: String) {
@@ -391,8 +472,10 @@ class TvPlayerController(private val context: Context, private val id: String) {
 
     private fun releasePlayer() {
         handler.removeCallbacks(ticker)
+        handler.removeCallbacks(surfaceWatchdog)
         val current = player
         player = null
+        firstFrameRendered = false
         if (current != null) {
             current.removeListener(listener)
             view?.player = null
@@ -403,6 +486,7 @@ class TvPlayerController(private val context: Context, private val id: String) {
 
     fun release() {
         releasePlayer()
+        viewId = null
     }
 
     companion object {

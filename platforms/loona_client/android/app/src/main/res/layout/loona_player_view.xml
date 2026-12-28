@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- TextureView output so the native player draws inside Flutter's texture
-     composition and the TV canvas transform keeps the video full screen. -->
+<!-- SurfaceView output, the same path as the official Emby TV app: the system
+     composites the video at full display resolution with exact frame timing. -->
 <androidx.media3.ui.PlayerView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/loona_player_view"
@@ -8,7 +8,7 @@
     android:layout_height="match_parent"
     android:background="@android:color/black"
     app:use_controller="false"
-    app:surface_type="texture_view"
+    app:surface_type="surface_view"
     app:resize_mode="fit"
     app:show_buffering="never"
     app:shutter_background_color="@android:color/black" />

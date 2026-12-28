@@ -1,5 +1,8 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'catalog.dart';
@@ -31,8 +34,14 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
   static const _channel = MethodChannel('com.antocom.loona/tv_player');
   static const _events = EventChannel('com.antocom.loona/tv_player_events');
   final String _playerId = 'tv${DateTime.now().microsecondsSinceEpoch}';
-  final Completer<void> _viewReady = Completer<void>();
+  Completer<void> _viewReady = Completer<void>();
   StreamSubscription<dynamic>? _eventsSub;
+  // SurfaceView is the fast path, like the official Emby app. If it never
+  // presents a frame, the view is rebuilt with a TextureView instead.
+  bool _useTexture = false;
+  bool _surfaceSwitching = false;
+  int _viewGeneration = 0;
+  String get _viewId => '$_playerId-v$_viewGeneration';
 
   PlaybackPlan? plan;
   PlayerQuality quality = playerQualities.first;
@@ -50,7 +59,7 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
   bool dialogOpen = false;
   String error = '';
   String nativeError = '';
-  String seekHint = '';
+  IconData? seekHint;
   Timer? seekHintTimer;
   Timer? hideTimer;
   Timer? _bufferingDelay;
@@ -402,6 +411,8 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
       );
       if (generation != _openGeneration || !mounted) return;
       await _invoke('open', {
+        'viewId': _viewId,
+        'surface': _useTexture ? 'texture' : 'surface',
         'url': next.url.toString(),
         'headers': widget.emby.headers,
         'startMs': at.inMilliseconds,
@@ -463,9 +474,42 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
           unawaited(_publishHandoff(playing: false));
           reveal();
         }
+      case 'surfaceFailed':
+        if (!_useTexture && !_surfaceSwitching && plan != null) {
+          _surfaceSwitching = true;
+          _useTexture = true;
+          _viewGeneration++;
+          _viewReady = Completer<void>();
+          if (mounted) setState(() {});
+          unawaited(_reopenOnTexture());
+        }
       case 'error':
         nativeError = raw['message']?.toString() ?? '';
         unawaited(_recover());
+    }
+  }
+
+  /// Rebuilds the platform view with a TextureView and reopens the same
+  /// stream at the current position when the SurfaceView showed no frame.
+  Future<void> _reopenOnTexture() async {
+    try {
+      final current = plan;
+      if (current == null) return;
+      final wasPlaying = isPlaying;
+      await _viewReady.future.timeout(
+        const Duration(seconds: 6),
+        onTimeout: () {},
+      );
+      if (!mounted) return;
+      await _open(
+        current,
+        position,
+        audioIndex: selectedServerAudio,
+        subtitleIndex: selectedServerSubtitle,
+      );
+      if (!wasPlaying) await _invoke('pause');
+    } finally {
+      _surfaceSwitching = false;
     }
   }
 
@@ -575,14 +619,14 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
   }
 
   void showHint(
-    String message, {
-    Duration duration = const Duration(milliseconds: 1600),
+    IconData icon, {
+    Duration duration = const Duration(milliseconds: 900),
   }) {
     if (!mounted) return;
     seekHintTimer?.cancel();
-    setState(() => seekHint = message);
+    setState(() => seekHint = icon);
     seekHintTimer = Timer(duration, () {
-      if (mounted) setState(() => seekHint = '');
+      if (mounted) setState(() => seekHint = null);
     });
   }
 
@@ -624,41 +668,34 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
       reveal();
       action();
     },
-    child: Container(
-      padding: EdgeInsets.symmetric(
-        horizontal: primary ? 22 : 16,
-        vertical: primary ? 13 : 11,
-      ),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(999),
-        gradient: primary
-            ? const LinearGradient(
-                colors: [Color(0xffece5ff), Color(0xffc3b2ff), accent],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              )
-            : null,
-        color: primary ? null : Colors.white.withValues(alpha: .07),
-        border: Border.all(
-          color: primary
-              ? Colors.white.withValues(alpha: .55)
-              : Colors.white.withValues(alpha: .11),
-        ),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: primary ? 27 : 22, color: primary ? ink : Colors.white),
-          const SizedBox(width: 9),
-          Text(
-            label,
-            style: TextStyle(
-              fontWeight: primary ? FontWeight.w800 : FontWeight.w600,
-              fontSize: primary ? 15.5 : 14.5,
-              color: primary ? ink : Colors.white,
-            ),
+    child: Semantics(
+      button: true,
+      label: label,
+      child: Container(
+        width: primary ? 66 : 52,
+        height: primary ? 66 : 52,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          gradient: primary
+              ? const LinearGradient(
+                  colors: [Color(0xffece5ff), Color(0xffc3b2ff), accent],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                )
+              : null,
+          color: primary ? null : Colors.white.withValues(alpha: .08),
+          border: Border.all(
+            color: primary
+                ? Colors.white.withValues(alpha: .55)
+                : Colors.white.withValues(alpha: .14),
           ),
-        ],
+        ),
+        child: Icon(
+          icon,
+          size: primary ? 34 : 24,
+          color: primary ? ink : Colors.white,
+        ),
       ),
     ),
   );
@@ -820,11 +857,9 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
   void skipBy(int seconds) {
     seekTo(position + Duration(seconds: seconds));
     if (!mounted) return;
-    seekHintTimer?.cancel();
-    setState(() => seekHint = seconds > 0 ? '+$seconds s' : '$seconds s');
-    seekHintTimer = Timer(const Duration(milliseconds: 700), () {
-      if (mounted) setState(() => seekHint = '');
-    });
+    showHint(
+      seconds > 0 ? Icons.forward_10_rounded : Icons.replay_10_rounded,
+    );
   }
 
   Future<void> _rememberTrack({String? audio, String? subtitle}) async {
@@ -1036,12 +1071,13 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
     final key = action.chapter.start.inMilliseconds;
     if (!skippedChapters.add(key)) return;
     seekTo(action.target);
-    final message = switch (action.chapter.kind) {
-      ChapterKind.intro => 'Sigla saltata',
-      ChapterKind.recap => 'Riepilogo saltato',
-      _ => 'Titoli di coda saltati',
+    final icon = switch (action.chapter.kind) {
+      ChapterKind.intro => Icons.skip_next_rounded,
+      ChapterKind.recap => Icons.replay_rounded,
+      ChapterKind.credits => Icons.theaters_rounded,
+      _ => Icons.skip_next_rounded,
     };
-    showHint(message);
+    showHint(icon);
   }
 
   Future<void> _setRate(double rate) async {
@@ -1581,14 +1617,36 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
         body: Stack(
           fit: StackFit.expand,
           children: [
-            AndroidView(
-              viewType: 'com.antocom.loona/tv_player',
-              creationParams: {'id': _playerId},
-              creationParamsCodec: const StandardMessageCodec(),
-              layoutDirection: TextDirection.ltr,
-              onPlatformViewCreated: (_) {
-                if (!_viewReady.isCompleted) _viewReady.complete();
-              },
+            IgnorePointer(
+              child: PlatformViewLink(
+                key: ValueKey('tvSurface-$_viewGeneration'),
+                viewType: 'com.antocom.loona/tv_player',
+                surfaceFactory: (context, controller) => AndroidViewSurface(
+                  controller: controller as AndroidViewController,
+                  gestureRecognizers:
+                      const <Factory<OneSequenceGestureRecognizer>>{},
+                  hitTestBehavior: PlatformViewHitTestBehavior.opaque,
+                ),
+                onCreatePlatformView: (params) =>
+                    PlatformViewsService.initSurfaceAndroidView(
+                      id: params.id,
+                      viewType: 'com.antocom.loona/tv_player',
+                      layoutDirection: TextDirection.ltr,
+                      creationParams: {
+                        'id': _playerId,
+                        'viewId': _viewId,
+                        'surface': _useTexture ? 'texture' : 'surface',
+                      },
+                      creationParamsCodec: const StandardMessageCodec(),
+                    )
+                      ..addOnPlatformViewCreatedListener(
+                        params.onPlatformViewCreated,
+                      )
+                      ..addOnPlatformViewCreatedListener((_) {
+                        if (!_viewReady.isCompleted) _viewReady.complete();
+                      })
+                      ..create(),
+              ),
             ),
             Positioned.fill(
               child: FittedBox(
@@ -1623,29 +1681,25 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
                             error.isEmpty &&
                             !dialogOpen)
                           _bufferPill(),
-                        if (seekHint.isNotEmpty)
-              IgnorePointer(
-                child: Center(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 18,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.black54,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Text(
-                      seekHint,
-                      style: const TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+                        if (seekHint != null)
+                          IgnorePointer(
+                            child: Center(
+                              child: Container(
+                                width: 78,
+                                height: 78,
+                                alignment: Alignment.center,
+                                decoration: const BoxDecoration(
+                                  color: Colors.black54,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(
+                                  seekHint,
+                                  size: 42,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                          ),
             AnimatedSwitcher(
               duration: const Duration(milliseconds: 200),
               switchInCurve: Curves.easeOutCubic,
@@ -1856,10 +1910,12 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
                                     ),
                                     const SizedBox(height: 10),
                                     SizedBox(
-                                      height: 56,
+                                      height: 70,
                                       child: Row(
                                         mainAxisAlignment:
                                             MainAxisAlignment.center,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.center,
                                         children: [
                                           controlButton(
                                             Icons.tune_rounded,
@@ -1874,7 +1930,7 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
                                             () => skipBy(-10),
                                             focusNode: rewindFocus,
                                           ),
-                                          const SizedBox(width: 12),
+                                          const SizedBox(width: 18),
                                           controlButton(
                                             isPlaying
                                                 ? Icons.pause_rounded
@@ -1884,14 +1940,14 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
                                             focusNode: playFocus,
                                             primary: true,
                                           ),
-                                          const SizedBox(width: 12),
+                                          const SizedBox(width: 18),
                                           controlButton(
                                             Icons.forward_10_rounded,
                                             'Avanti 10 s',
                                             () => skipBy(10),
                                             focusNode: forwardFocus,
                                           ),
-                                          const SizedBox(width: 24),
+                                          const SizedBox(width: 12),
                                           controlButton(
                                             Icons.audiotrack_rounded,
                                             'Audio',
@@ -1943,7 +1999,7 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
   Widget _subtitles(String text) {
     final style = subtitleAppearance;
     final pos = style.position.clamp(0.0, 0.6);
-    final bottom = 26 + pos * tvCanvasHeight + (controls ? 118.0 : 0.0);
+    final bottom = 26 + pos * tvCanvasHeight + (controls ? 132.0 : 0.0);
     return Positioned(
       left: 56,
       right: 56,
@@ -1962,24 +2018,19 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
 
   Widget _centerLoader() => IgnorePointer(
     child: Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const SizedBox(
-            width: 34,
-            height: 34,
-            child: CircularProgressIndicator(strokeWidth: 3, color: accent),
-          ),
-          const SizedBox(height: 12),
-          Text(
-            error.isEmpty ? 'Caricamento…' : '',
-            style: const TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.w600,
-              color: Colors.white70,
-            ),
-          ),
-        ],
+      child: Container(
+        width: 64,
+        height: 64,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: .42),
+          shape: BoxShape.circle,
+        ),
+        child: const SizedBox(
+          width: 30,
+          height: 30,
+          child: CircularProgressIndicator(strokeWidth: 2.6, color: accent),
+        ),
       ),
     ),
   );
@@ -1988,35 +2039,20 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
     child: Align(
       alignment: Alignment.topCenter,
       child: Padding(
-        padding: const EdgeInsets.only(top: 92),
+        padding: const EdgeInsets.only(top: 84),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          width: 42,
+          height: 42,
+          alignment: Alignment.center,
           decoration: BoxDecoration(
             color: Colors.black.withValues(alpha: .55),
-            borderRadius: BorderRadius.circular(999),
+            shape: BoxShape.circle,
             border: Border.all(color: Colors.white.withValues(alpha: .10)),
           ),
-          child: const Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SizedBox(
-                width: 15,
-                height: 15,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: accent,
-                ),
-              ),
-              SizedBox(width: 10),
-              Text(
-                'Caricamento…',
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
-                  color: Colors.white,
-                ),
-              ),
-            ],
+          child: const SizedBox(
+            width: 18,
+            height: 18,
+            child: CircularProgressIndicator(strokeWidth: 2, color: accent),
           ),
         ),
       ),
@@ -2125,15 +2161,22 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
         FocusTile(
           radius: 999,
           onTap: () => unawaited(_retry()),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(999),
-              color: accent,
-            ),
-            child: const Text(
-              'Riprova',
-              style: TextStyle(fontWeight: FontWeight.w800, color: ink),
+          child: Semantics(
+            button: true,
+            label: 'Riprova',
+            child: Container(
+              width: 48,
+              height: 48,
+              alignment: Alignment.center,
+              decoration: const BoxDecoration(
+                shape: BoxShape.circle,
+                color: accent,
+              ),
+              child: const Icon(
+                Icons.refresh_rounded,
+                size: 26,
+                color: ink,
+              ),
             ),
           ),
         ),
@@ -2156,33 +2199,27 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
           onTap: () {
             skippedChapters.add(action.chapter.start.inMilliseconds);
             seekTo(action.target);
-            showHint(action.label);
+            showHint(Icons.skip_next_rounded);
           },
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: .72),
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(color: Colors.white.withValues(alpha: .28)),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(
-                  Icons.skip_next_rounded,
-                  size: 18,
-                  color: Colors.white,
+          child: Semantics(
+            button: true,
+            label: action.label,
+            child: Container(
+              width: 50,
+              height: 50,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: Colors.black.withValues(alpha: .72),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: .28),
                 ),
-                const SizedBox(width: 6),
-                Text(
-                  action.label,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13.5,
-                    color: Colors.white,
-                  ),
-                ),
-              ],
+              ),
+              child: const Icon(
+                Icons.skip_next_rounded,
+                size: 26,
+                color: Colors.white,
+              ),
             ),
           ),
         ),
