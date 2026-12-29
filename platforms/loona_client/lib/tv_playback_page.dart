@@ -13,6 +13,20 @@ import 'loona_brand.dart';
 import 'main.dart';
 
 /// Android TV player backed by the native Media3 ExoPlayer engine, the same
+String _cleanPlaybackError(Object error) => error
+    .toString()
+    .replaceAll(RegExp(r'[?&]api_key=[^&\s)]*', caseSensitive: false), '')
+    .replaceAll(RegExp(r'https?://[^\s)]+', caseSensitive: false), 'server');
+
+bool _isSubtitleFailure(String message) {
+  final m = message.toLowerCase();
+  return m.contains('.vtt') ||
+      m.contains('.srt') ||
+      m.contains('.ass') ||
+      m.contains('sub-add') ||
+      m.contains('/subtitles/');
+}
+
 /// family of player used by the official Emby app. It starts direct streams
 /// at once, switches audio natively, shows the Emby text subtitles as WebVTT
 /// sidecars and never restarts the stream on its own after a slow start.
@@ -454,7 +468,7 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
       });
     } catch (e) {
       if (mounted && generation == _openGeneration) {
-        setState(() => error = 'Riproduzione non riuscita. $e');
+        setState(() => error = _cleanPlaybackError(e));
       }
     }
   }
@@ -515,7 +529,14 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
           unawaited(_reopenOnTexture());
         }
       case 'error':
-        nativeError = raw['message']?.toString() ?? '';
+        final message = raw['message']?.toString() ?? '';
+        // A subtitle file that fails to load must not stop the video or show
+        // the stream address.
+        if (_isSubtitleFailure(message)) {
+          if (mounted) showHint(Icons.subtitles_off_rounded);
+          return;
+        }
+        nativeError = _cleanPlaybackError(message);
         unawaited(_recover());
     }
   }
@@ -626,7 +647,7 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
         setState(
           () => error = nativeError.isEmpty
               ? 'Riproduzione non riuscita. Verifica il server e il formato.'
-              : 'Riproduzione non riuscita. $nativeError',
+              : 'Riproduzione non riuscita. Verifica il server e il formato.\n$nativeError',
         );
       }
     } finally {

@@ -6692,7 +6692,18 @@ class _PlaybackPageState extends State<PlaybackPage> {
     positions?.cancel();
     buffering?.cancel();
     errors = player.stream.error.listen((message) {
-      nativeError = message;
+      // A missing or slow subtitle file is not a playback failure: keep the
+      // video playing and never show the stream address to the user.
+      if (isSubtitleError(message)) {
+        if (mounted &&
+            selectedServerSubtitle != null &&
+            selectedServerSubtitle! >= 0) {
+          setState(() => selectedServerSubtitle = -1);
+          showHint('Sottotitolo non disponibile');
+        }
+        return;
+      }
+      nativeError = cleanError(message);
       recover();
     });
     isPlaying = player.state.playing;
@@ -6823,8 +6834,29 @@ class _PlaybackPageState extends State<PlaybackPage> {
     );
   }
 
+  static bool isSubtitleError(String message) {
+    final m = message.toLowerCase();
+    return m.contains('.vtt') ||
+        m.contains('.srt') ||
+        m.contains('.ass') ||
+        m.contains('sub-add') ||
+        m.contains('/subtitles/');
+  }
+
+  /// Removes keys and web addresses from an error before showing it.
+  static String cleanError(Object error) => error
+      .toString()
+      .replaceAll(RegExp(r'[?&]api_key=[^&\s)]*', caseSensitive: false), '')
+      .replaceAll(
+        RegExp(r'https?://[^\s)]+', caseSensitive: false),
+        'server',
+      );
+
+  final Map<String, String> subtitleFiles = {};
+
   Future<void> start() async {
     try {
+      final nativeReady = configureNative();
       final prefs = await SharedPreferences.getInstance();
       final savedQuality = prefs.getString('playerQuality') ?? 'auto';
       quality = playerQualities.firstWhere(
@@ -6833,7 +6865,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
       );
       subtitleDelay = clampSubtitleDelay(prefs.getInt('subtitleDelayMs') ?? 0);
       handoffEnabled = prefs.getBool('handoffEnabled') ?? true;
-      handoffDeviceIdValue = await handoffDeviceId();
+      unawaited(
+        handoffDeviceId().then((value) => handoffDeviceIdValue = value),
+      );
       if (mounted) {
         setState(() {
           subtitleAppearance = SubtitleAppearance.load(prefs);
@@ -6841,7 +6875,6 @@ class _PlaybackPageState extends State<PlaybackPage> {
           dialogueBoost = DialogueBoost.load(prefs);
         });
       }
-      await configureNative();
       playbackRate = (prefs.getDouble('playbackRate') ?? 1.0)
           .clamp(0.5, 2.0)
           .toDouble();
@@ -6928,6 +6961,14 @@ class _PlaybackPageState extends State<PlaybackPage> {
           ? -1
           : preferredSubtitleTrack?.index;
       final chooseAudio = selectedServerAudio != null;
+      // Start the subtitle lookup now so it overlaps with the rest of the
+      // setup instead of delaying the first frame.
+      final resumeLookup =
+          widget.startAt == null &&
+              widget.item.resume > 20 &&
+              !widget.item.external
+          ? _resumeTargetFor(widget.item.resume, initialPlan)
+          : null;
       if (chooseAudio) {
         plan = await openPlan(
           audioIndex: selectedServerAudio,
@@ -6938,8 +6979,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
       var resumeAt = widget.item.resume.floor();
       if (widget.startAt != null && widget.startAt! > 0) {
         resumeAt = widget.startAt!.floor();
-      } else if (widget.item.resume > 20 && !widget.item.external) {
-        final target = await _resumeTargetFor(widget.item.resume, plan!);
+      } else if (resumeLookup != null) {
+        final target = await resumeLookup;
         resumeAt = target.seconds.floor();
         if (target.fromCue) {
           showHint('Riprendi dal sottotitolo precedente');
@@ -6947,6 +6988,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
       }
       position = Duration(seconds: resumeAt < 0 ? 0 : resumeAt);
       playhead.value = position;
+      await nativeReady;
       await openMedia(plan!.url, position);
       watchStart();
       if (!widget.item.external) unawaited(_loadChapters());
@@ -7003,9 +7045,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
     } catch (e) {
       if (!mounted) return;
       if (plan == null) {
-        setState(() => error = e.toString());
+        setState(() => error = cleanError(e));
       } else {
-        nativeError = e.toString();
+        nativeError = cleanError(e);
         recover();
       }
     }
@@ -7075,15 +7117,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
         return;
       }
       final message = await playbackFailureMessage(current.url);
-      if (mounted) {
-        setState(
-          () => error = nativeError.isEmpty
-              ? message
-              : '$message\n($nativeError)',
-        );
-      }
+      if (mounted) setState(() => error = message);
     } catch (e) {
-      if (mounted) setState(() => error = e.toString());
+      if (mounted) setState(() => error = cleanError(e));
     } finally {
       recovering = false;
     }
@@ -7106,7 +7142,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
       try {
         final cues = await widget.emby
             .subtitleVtt(widget.item.id, current.sourceId, index)
-            .timeout(const Duration(seconds: 6));
+            .timeout(const Duration(milliseconds: 1200));
         if (cues.isNotEmpty) return resumeContextTarget(resume, cues);
       } catch (_) {
         // Without subtitle cues the player still rewinds five seconds.
@@ -7879,10 +7915,46 @@ class _PlaybackPageState extends State<PlaybackPage> {
       current.sourceId,
       index,
     );
+    // Download the subtitle here and hand the player a local file: some
+    // players cannot open the Emby subtitle address directly.
+    final cacheKey = '${current.sourceId}:$index';
+    var file = subtitleFiles[cacheKey];
+    if (file == null) {
+      try {
+        final response = await widget.emby.httpClient
+            .get(uri, headers: widget.emby.headers)
+            .timeout(const Duration(seconds: 12));
+        final body = response.body;
+        if (response.statusCode >= 200 &&
+            response.statusCode < 300 &&
+            body.trim().isNotEmpty) {
+          final safe = '${widget.item.id}_${current.sourceId}_$index'
+              .replaceAll(RegExp(r'[^A-Za-z0-9_.-]'), '_');
+          final target = File(
+            '${Directory.systemTemp.path}/loona_sub_$safe.vtt',
+          );
+          await target.writeAsString(body, flush: true);
+          file = target.path;
+          subtitleFiles[cacheKey] = file;
+        }
+      } catch (_) {
+        // Handled below as an unavailable subtitle.
+      }
+      if (file == null) {
+        if (showErrors && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Sottotitolo non disponibile.')),
+          );
+        } else if (mounted) {
+          showHint('Sottotitolo non disponibile');
+        }
+        return;
+      }
+    }
     try {
       await player.setSubtitleTrack(
         SubtitleTrack.uri(
-          uri.toString(),
+          Uri.file(file).toString(),
           title: label,
           language: language.isEmpty ? null : language,
         ),
