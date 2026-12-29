@@ -349,7 +349,7 @@ class EmbyClient {
 
   Map<String, String> get headers => {
     'X-Emby-Authorization':
-        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.9.4"',
+        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.9.5"',
     if (token.isNotEmpty) 'X-Emby-Token': token,
   };
 
@@ -626,7 +626,7 @@ class EmbyClient {
     if (response.statusCode < 200 || response.statusCode >= 300) {
       return const [];
     }
-    return parseSubtitleCues(response.body);
+    return parseSubtitleCues(decodeSubtitleBytes(response.bodyBytes));
   }
 
   Future<Uri?> seriesTheme(String id) async {

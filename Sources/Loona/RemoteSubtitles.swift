@@ -37,8 +37,35 @@ enum SubtitleTiming {
 }
 
 enum WebVTT {
+    /// Decodes subtitle bytes. UTF-8 is the usual case; Latin-1 and UTF-16
+    /// files are accepted too, and text decoded twice ("Ã¨" instead of "è")
+    /// is repaired.
+    static func text(from data: Data) -> String? {
+        var value: String?
+        if data.count >= 2, data[data.startIndex] == 0xFE, data[data.startIndex + 1] == 0xFF {
+            value = String(data: data.dropFirst(2), encoding: .utf16BigEndian)
+        } else if data.count >= 2, data[data.startIndex] == 0xFF, data[data.startIndex + 1] == 0xFE {
+            value = String(data: data.dropFirst(2), encoding: .utf16LittleEndian)
+        } else if let utf8 = String(data: data, encoding: .utf8) {
+            value = utf8
+        } else if let cp1252 = String(data: data, encoding: .windowsCP1252) {
+            value = cp1252
+        } else {
+            value = String(data: data, encoding: .isoLatin1)
+        }
+        guard var text = value else { return nil }
+        if text.hasPrefix("\u{FEFF}") { text.removeFirst() }
+        for _ in 0..<3 {
+            guard text.contains("Ã") || text.contains("Â") || text.contains("â€"),
+                  let bytes = text.data(using: .isoLatin1),
+                  let fixed = String(data: bytes, encoding: .utf8), fixed != text else { break }
+            text = fixed
+        }
+        return text
+    }
+
     static func cues(from data: Data) -> [SubtitleCue] {
-        guard let input = String(data: data, encoding: .utf8) else { return [] }
+        guard let input = text(from: data) else { return [] }
         let normalized = input.replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
         func seconds(_ value: String) -> Double? {

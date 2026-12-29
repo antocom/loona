@@ -167,6 +167,53 @@ double? _cueSeconds(String value) {
   return hours * 3600 + minutes * 60 + last;
 }
 
+/// Decodes subtitle bytes from a server. Emby sends UTF-8 without a charset
+/// header; the http package would otherwise read it as Latin-1 and show
+/// accented letters as "Ã¨" and similar. Latin-1 and UTF-16 files are also
+/// accepted, and text that was already decoded twice is repaired.
+String decodeSubtitleBytes(List<int> bytes) {
+  var text = _decodeSubtitleRaw(bytes);
+  for (var round = 0; round < 3; round++) {
+    if (!text.contains('Ã') && !text.contains('Â') && !text.contains('â€')) {
+      break;
+    }
+    if (text.codeUnits.any((unit) => unit > 255)) break;
+    try {
+      final fixed = utf8.decode(latin1.encode(text));
+      if (fixed == text) break;
+      text = fixed;
+    } catch (_) {
+      break;
+    }
+  }
+  return text;
+}
+
+String _decodeSubtitleRaw(List<int> bytes) {
+  if (bytes.length >= 2) {
+    final big = bytes[0] == 0xFE && bytes[1] == 0xFF;
+    final little = bytes[0] == 0xFF && bytes[1] == 0xFE;
+    if (big || little) {
+      final units = <int>[];
+      for (var i = 2; i + 1 < bytes.length; i += 2) {
+        units.add(big ? (bytes[i] << 8) | bytes[i + 1] : bytes[i] | (bytes[i + 1] << 8));
+      }
+      return String.fromCharCodes(units);
+    }
+  }
+  if (bytes.length >= 3 &&
+      bytes[0] == 0xEF &&
+      bytes[1] == 0xBB &&
+      bytes[2] == 0xBF) {
+    return utf8.decode(bytes.sublist(3), allowMalformed: true);
+  }
+  try {
+    return utf8.decode(bytes);
+  } catch (_) {
+    return latin1.decode(bytes);
+  }
+}
+
 /// Parses WebVTT and SRT text into timed cues.
 List<SubtitleCue> parseSubtitleCues(String input) {
   final normalized = input.replaceAll('\r\n', '\n').replaceAll('\r', '\n');

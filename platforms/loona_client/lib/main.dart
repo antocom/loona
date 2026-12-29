@@ -7924,7 +7924,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
         final response = await widget.emby.httpClient
             .get(uri, headers: widget.emby.headers)
             .timeout(const Duration(seconds: 12));
-        final body = response.body;
+        final body = decodeSubtitleBytes(response.bodyBytes);
         if (response.statusCode >= 200 &&
             response.statusCode < 300 &&
             body.trim().isNotEmpty) {
