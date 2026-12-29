@@ -5466,7 +5466,7 @@ class _DetailPageState extends State<DetailPage>
                       if (people.isNotEmpty) ...[
                         _sectionTitle('Cast e troupe'),
                         SizedBox(
-                          height: PersonTile.extentHeight,
+                          height: PersonTile.extentHeight(context),
                           child: ListView.separated(
                             scrollDirection: Axis.horizontal,
                             padding: const EdgeInsets.symmetric(horizontal: 2),
@@ -5759,7 +5759,18 @@ class PersonTile extends StatefulWidget {
   static const tileWidth = 118.0;
   static const photoWidth = 90.0;
   static const photoHeight = 120.0;
-  static const extentHeight = 214.0;
+
+  /// Height of the tile, growing with the system text size so names and roles
+  /// are never cut.
+  static double extentHeight(BuildContext context) {
+    final s = MediaQuery.textScalerOf(context);
+    return photoHeight +
+        6 +
+        s.scale(13) * 1.2 * 2 +
+        2 +
+        s.scale(11.5) * 1.15 * 2 +
+        26;
+  }
 
   final String name;
   final String role;
@@ -5850,35 +5861,27 @@ class _PersonTileState extends State<PersonTile> {
             ),
           ),
           const SizedBox(height: 6),
-          SizedBox(
-            width: PersonTile.photoWidth,
-            height: 34,
-            child: Text(
-              widget.name,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                fontSize: 13,
-                height: 1.2,
-                fontWeight: FontWeight.w500,
-                color: Color(0xd9f3f1fb),
-              ),
+          Text(
+            widget.name,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 13,
+              height: 1.2,
+              fontWeight: FontWeight.w500,
+              color: Color(0xd9f3f1fb),
             ),
           ),
           if (widget.role.isNotEmpty) ...[
             const SizedBox(height: 2),
-            SizedBox(
-              width: PersonTile.photoWidth,
-              height: 15,
-              child: Text(
-                widget.role,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 11.5,
-                  height: 1.15,
-                  color: textMuted,
-                ),
+            Text(
+              widget.role,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 11.5,
+                height: 1.15,
+                color: textMuted,
               ),
             ),
           ],
