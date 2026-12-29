@@ -86,6 +86,8 @@ final class AppStore: ObservableObject {
     private var endObserver: NSObjectProtocol?
     private var failureObserver: NSObjectProtocol?
     private var recovering = false
+    private var retrying = false
+    private var heartbeatTimer: Timer?
     private var pendingResume: Double?
     private var audioGroup: AVMediaSelectionGroup?
     private var serverAudioOptions: [Int: AVMediaSelectionOption] = [:]
@@ -253,8 +255,10 @@ final class AppStore: ObservableObject {
     }
 
     func play(_ item: MediaItem, forceTranscode: Bool = false,
-              audioIndex: Int? = nil, subtitleIndex: Int? = nil, sourceID: String? = nil) async {
+              audioIndex: Int? = nil, subtitleIndex: Int? = nil, sourceID: String? = nil,
+              retry: Bool = false) async {
         guard !Task.isCancelled else { return }
+        if !retry { retrying = false }
         stop()
         var chosenAudio = audioIndex
         var chosenSubtitle = subtitleIndex
@@ -312,6 +316,13 @@ final class AppStore: ObservableObject {
             }
             guard generation == current, !Task.isCancelled else { return }
             stream = remoteStream
+            heartbeatTimer?.invalidate()
+            heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.playingItem != nil, self.stream != nil else { return }
+                    if self.playbackPhase == .paused { self.reportProgress() }
+                }
+            }
             let playerItem = AVPlayerItem(asset: asset)
             playerItem.audioTimePitchAlgorithm = .timeDomain
             if item.isRemote || item.directURL != nil { playerItem.preferredForwardBufferDuration = 15 }
@@ -373,7 +384,9 @@ final class AppStore: ObservableObject {
                     guard let self, self.generation == current,
                           self.playbackPhase != .failed, self.playbackPhase != .ended else { return }
                     switch status {
-                    case .playing: self.playbackPhase = .playing
+                    case .playing:
+                        self.playbackPhase = .playing
+                        self.retrying = false
                     case .waitingToPlayAtSpecifiedRate: self.playbackPhase = .loading
                     case .paused: self.playbackPhase = .paused
                     @unknown default: break
@@ -416,18 +429,19 @@ final class AppStore: ObservableObject {
     }
 
     private func handleFailure(_ message: String, generation current: UUID) {
-        guard generation == current, !recovering else { return }
-        if var item = playingItem, item.isRemote, let stream, stream.method != "Transcode" {
+        guard generation == current, !recovering, !retrying else { return }
+        if var item = playingItem, item.isRemote, stream != nil {
             if playbackTime > 0 {
                 item.position = Int64(playbackTime * 10_000_000)
                 item.watched = false
             }
             recovering = true
+            retrying = true
             playbackPhase = .loading
             Task {
                 guard generation == current else { return }
                 await play(item, forceTranscode: true, audioIndex: selectedServerAudio,
-                           subtitleIndex: selectedServerSubtitle)
+                           subtitleIndex: selectedServerSubtitle, retry: true)
             }
         } else {
             playbackError = message
@@ -885,6 +899,16 @@ final class AppStore: ObservableObject {
                 playbackPhase = .loading
             }
             player.playImmediately(atRate: Float(playbackRate))
+            let startTime = playbackTime
+            let current = generation
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                guard let self, self.generation == current else { return }
+                guard self.playbackPhase != .paused, self.playbackPhase != .ended else { return }
+                if self.playbackTime <= startTime + 0.2 {
+                    self.handleFailure("Ripresa dopo la pausa non riuscita.", generation: current)
+                }
+            }
         }
         reportProgress()
         publishHandoff(playing: playbackPhase == .playing)
@@ -929,6 +953,8 @@ final class AppStore: ObservableObject {
         if let failureObserver { NotificationCenter.default.removeObserver(failureObserver) }
         failureObserver = nil
         recovering = false
+        heartbeatTimer?.invalidate()
+        heartbeatTimer = nil
         pendingResume = nil
         dialogueBoostApplied = false
         subtitleSyncBusy = false

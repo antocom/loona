@@ -69,6 +69,7 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
   int? selectedServerSubtitle;
   int? _serverAudioIndex;
   bool retried = false;
+  bool _renewed = false;
   bool _recovering = false;
   int _openGeneration = 0;
   double playbackRate = 1.0;
@@ -81,6 +82,9 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
   String handoffDeviceIdValue = '';
   int lastHandoffSecond = -100;
   int lastReport = -10;
+  Timer? progressHeartbeat;
+  Timer? resumeWatchdog;
+  DateTime? lastPausedReport;
   static const timeStyle = TextStyle(
     fontSize: 15,
     fontWeight: FontWeight.w600,
@@ -163,7 +167,29 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
       _onEvent,
       onError: (_) {},
     );
+    startProgressHeartbeat();
     start();
+  }
+
+  /// Keeps the Emby session alive while paused: the server expects regular
+  /// progress updates even without position changes.
+  void startProgressHeartbeat() {
+    progressHeartbeat?.cancel();
+    progressHeartbeat = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (!mounted || isPlaying) return;
+      final current = plan;
+      if (current == null ||
+          current.method == 'Link' ||
+          widget.item.external) {
+        return;
+      }
+      final now = DateTime.now();
+      if (lastPausedReport == null ||
+          now.difference(lastPausedReport!) >= const Duration(seconds: 25)) {
+        lastPausedReport = now;
+        _report('Sessions/Playing/Progress');
+      }
+    });
   }
 
   @override
@@ -176,6 +202,8 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
     seekHintTimer?.cancel();
     _bufferingDelay?.cancel();
     handoffTimer?.cancel();
+    progressHeartbeat?.cancel();
+    resumeWatchdog?.cancel();
     playhead.dispose();
     length.dispose();
     unawaited(_invoke('release').then((_) {}, onError: (_) {}));
@@ -441,8 +469,11 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
     switch (raw['type']) {
       case 'playing':
         final value = raw['value'] == true;
+        if (value) resumeWatchdog?.cancel();
+        if (!value) lastPausedReport = DateTime.now();
         if (mounted) setState(() => isPlaying = value);
         unawaited(_publishHandoff(playing: value));
+        _report('Sessions/Playing/Progress');
       case 'buffering':
         _setBuffering(raw['value'] == true);
       case 'firstFrame':
@@ -522,6 +553,9 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
             at > Duration.zero)) {
       if (mounted) setState(() => _ready = true);
     }
+    if (_positionSynced && at.inMilliseconds > _target.inMilliseconds + 2000) {
+      _renewed = false;
+    }
     _maybeAutoSkip(at);
     if (at > Duration.zero &&
         (at.inSeconds - lastHandoffSecond >= 15 ||
@@ -553,12 +587,16 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
     _recovering = true;
     try {
       final at = position;
-      if (!retried && current.method != 'Transcode') {
-        retried = true;
+      final wasTranscode = current.method == 'Transcode';
+      // A paused session can be closed by Emby after an idle period. Ask the
+      // server for a fresh playback session and reopen the same stream at the
+      // current position before showing an error.
+      if (!_renewed) {
+        _renewed = true;
         try {
           final base = await widget.emby.playback(
             widget.item,
-            transcode: true,
+            transcode: wasTranscode ? quality.transcode : true,
             television: true,
             sourceId: current.sourceId,
             maxStreamingBitrate: quality.transcode
@@ -570,7 +608,7 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
           final next = await _withAudioIfTranscode(
             base,
             selectedServerAudio,
-            transcode: true,
+            transcode: base.method == 'Transcode',
           );
           if (!mounted) return;
           _serverAudioIndex = selectedServerAudio;
@@ -580,6 +618,7 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
             audioIndex: selectedServerAudio,
             subtitleIndex: selectedServerSubtitle,
           );
+          if (!isPlaying) unawaited(_invoke('pause'));
           return;
         } catch (_) {}
       }
@@ -603,6 +642,7 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
       return;
     }
     if (mounted) {
+      _renewed = false;
       setState(() {
         error = '';
         nativeError = '';
@@ -852,6 +892,20 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
     setState(() => isPlaying = next);
     unawaited(next ? _invoke('play') : _invoke('pause'));
     unawaited(_publishHandoff(playing: next));
+    _report('Sessions/Playing/Progress');
+    resumeWatchdog?.cancel();
+    if (!next) {
+      lastPausedReport = DateTime.now();
+      return;
+    }
+    final at = position;
+    resumeWatchdog = Timer(const Duration(seconds: 8), () {
+      if (!mounted || !isPlaying || error.isNotEmpty) return;
+      if (position <= at) {
+        nativeError = 'Ripresa dopo la pausa non riuscita.';
+        unawaited(_recover());
+      }
+    });
   }
 
   void skipBy(int seconds) {

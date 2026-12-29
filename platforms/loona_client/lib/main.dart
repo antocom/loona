@@ -1620,18 +1620,22 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
               .where((e) => e.imdb.isNotEmpty && e.imdb == item.imdb)
               .firstOrNull
         : null;
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => DetailPage(
-          item: local ?? item,
-          emby: emby,
-          library: items,
-          tv: tv,
-          themeEnabled: themeEnabled,
-          themeVolume: themeVolume,
-        ),
-      ),
-    );
+    Navigator.of(context)
+        .push(
+          MaterialPageRoute(
+            builder: (_) => DetailPage(
+              item: local ?? item,
+              emby: emby,
+              library: items,
+              tv: tv,
+              themeEnabled: themeEnabled,
+              themeVolume: themeVolume,
+            ),
+          ),
+        )
+        .then((_) {
+          if (mounted) setState(() {});
+        });
   }
 
   @override
@@ -3758,6 +3762,28 @@ class TitleTile extends StatelessWidget {
                         ),
                       ),
                     ),
+                    if (item.watched && unplayed == 0)
+                      Positioned(
+                        top: 7,
+                        left: 7,
+                        child: Container(
+                          width: 25,
+                          height: 25,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: .58),
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: .28),
+                            ),
+                          ),
+                          child: const Icon(
+                            Icons.check_rounded,
+                            size: 16,
+                            color: mint,
+                          ),
+                        ),
+                      ),
                     if (unplayed > 0)
                       Positioned(
                         top: 7,
@@ -4402,7 +4428,9 @@ class _DetailPageState extends State<DetailPage>
   final cinema = CinemaCatalog(http.Client());
   List<LoonaItem> similar = [];
   List<LoonaItem> directed = [];
-  List<String> cast = [];
+  List<LoonaPerson> people = [];
+  bool watched = false;
+  bool watchedBusy = false;
   double? supplementalRating;
   Uri? externalLogo;
   String notice = '';
@@ -4417,6 +4445,7 @@ class _DetailPageState extends State<DetailPage>
   @override
   void initState() {
     super.initState();
+    watched = widget.item.watched;
     WidgetsBinding.instance.addObserver(this);
     load();
     loadTracks();
@@ -4576,7 +4605,9 @@ class _DetailPageState extends State<DetailPage>
           },
         );
         if (!mounted) return;
-        item = LoonaItem.emby(details);
+        final fresh = LoonaItem.emby(details);
+        if (object(details['UserData']).containsKey('Played')) watched = fresh.watched;
+        item = fresh;
       }
       LoonaItem? external;
       if (item.external) {
@@ -4588,7 +4619,7 @@ class _DetailPageState extends State<DetailPage>
       setState(() {
         if (item.external && external != null) item = external;
         supplementalRating = external?.imdbRating;
-        cast = item.cast.isNotEmpty ? item.cast : (external?.cast ?? []);
+        people = item.people.isNotEmpty ? item.people : (external?.people ?? []);
         if (!item.external && external != null) {
           externalLogo = Uri.tryParse(external.logo);
           if (externalLogo?.hasScheme != true) externalLogo = null;
@@ -4615,7 +4646,7 @@ class _DetailPageState extends State<DetailPage>
     } catch (_) {
       if (mounted) {
         setState(() {
-          cast = item.cast;
+          if (people.isEmpty) people = item.people;
           notice = 'Catalogo esterno non disponibile.';
         });
       }
@@ -4626,17 +4657,49 @@ class _DetailPageState extends State<DetailPage>
     final local = widget.library
         .where((e) => e.imdb.isNotEmpty && e.imdb == title.imdb)
         .firstOrNull;
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => DetailPage(
-          item: local ?? title,
-          emby: widget.emby,
-          library: widget.library,
-          tv: widget.tv,
-          themeEnabled: widget.themeEnabled,
-        ),
-      ),
-    );
+    Navigator.of(context)
+        .push(
+          MaterialPageRoute(
+            builder: (_) => DetailPage(
+              item: local ?? title,
+              emby: widget.emby,
+              library: widget.library,
+              tv: widget.tv,
+              themeEnabled: widget.themeEnabled,
+            ),
+          ),
+        )
+        .then((_) {
+          if (mounted) setState(() {});
+        });
+  }
+
+  Future<void> toggleWatched() async {
+    if (item.external || watchedBusy) return;
+    final next = !watched;
+    setState(() => watchedBusy = true);
+    try {
+      await widget.emby.setWatched(item.id, next);
+      if (!mounted) return;
+      item.watched = next;
+      if (next) item.resume = 0;
+      for (final entry in widget.library) {
+        if (entry.id == item.id) {
+          entry.watched = next;
+          if (next) entry.resume = 0;
+        }
+      }
+      setState(() {
+        watched = next;
+        watchedBusy = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => watchedBusy = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Aggiornamento non riuscito: $e')),
+      );
+    }
   }
 
   void play() {
@@ -5282,6 +5345,20 @@ class _DetailPageState extends State<DetailPage>
                               autofocus: widget.tv,
                             ),
                           if (!item.external &&
+                              ['Movie', 'Episode', 'Series', 'Season']
+                                  .contains(item.type))
+                            _actionButton(
+                              watched
+                                  ? Icons.check_circle_rounded
+                                  : Icons.check_circle_outline_rounded,
+                              watchedBusy
+                                  ? 'Aggiornamento…'
+                                  : (watched
+                                        ? 'Segna non visto'
+                                        : 'Segna visto'),
+                              toggleWatched,
+                            ),
+                          if (!item.external &&
                               ['Movie', 'Episode'].contains(item.type))
                             AnimatedBuilder(
                               animation: CastController.instance,
@@ -5386,26 +5463,27 @@ class _DetailPageState extends State<DetailPage>
                           ),
                         ),
                       ],
-                      if (cast.isNotEmpty) ...[
-                        _sectionTitle('Cast e regia'),
+                      if (people.isNotEmpty) ...[
+                        _sectionTitle('Cast e troupe'),
                         SizedBox(
                           height: PersonTile.extentHeight,
                           child: ListView.separated(
                             scrollDirection: Axis.horizontal,
                             padding: const EdgeInsets.symmetric(horizontal: 2),
-                            itemCount: cast.length,
+                            itemCount: people.length,
                             separatorBuilder: (_, _) =>
                                 const SizedBox(width: 8),
                             itemBuilder: (_, i) => SizedBox(
                               width: PersonTile.tileWidth,
                               child: PersonTile(
-                                name: cast[i],
+                                name: people[i].name,
+                                role: people[i].roleLabel,
                                 item: item,
                                 emby: emby,
                                 onTap: () => Navigator.of(context).push(
                                   MaterialPageRoute(
                                     builder: (_) => PersonPage(
-                                      name: cast[i],
+                                      name: people[i].name,
                                       item: item,
                                       emby: emby,
                                       open: open,
@@ -5467,15 +5545,38 @@ class _DetailPageState extends State<DetailPage>
                                           crossAxisAlignment:
                                               CrossAxisAlignment.start,
                                           children: [
-                                            Text(
-                                              episode.title,
-                                              maxLines: 2,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: const TextStyle(
-                                                fontWeight: FontWeight.w600,
-                                                fontSize: 15,
-                                                height: 1.25,
-                                              ),
+                                            Row(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Expanded(
+                                                  child: Text(
+                                                    episode.title,
+                                                    maxLines: 2,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: const TextStyle(
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                      fontSize: 15,
+                                                      height: 1.25,
+                                                    ),
+                                                  ),
+                                                ),
+                                                if (episode.watched) ...[
+                                                  const SizedBox(width: 6),
+                                                  const Padding(
+                                                    padding: EdgeInsets.only(
+                                                      top: 2,
+                                                    ),
+                                                    child: Icon(
+                                                      Icons.check_circle_rounded,
+                                                      size: 17,
+                                                      color: mint,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ],
                                             ),
                                             const SizedBox(height: 4),
                                             Text(
@@ -5658,15 +5759,17 @@ class PersonTile extends StatefulWidget {
   static const tileWidth = 118.0;
   static const photoWidth = 90.0;
   static const photoHeight = 120.0;
-  static const extentHeight = 196.0;
+  static const extentHeight = 214.0;
 
   final String name;
+  final String role;
   final LoonaItem item;
   final EmbyClient emby;
   final VoidCallback onTap;
   const PersonTile({
     super.key,
     required this.name,
+    this.role = '',
     required this.item,
     required this.emby,
     required this.onTap,
@@ -5749,7 +5852,7 @@ class _PersonTileState extends State<PersonTile> {
           const SizedBox(height: 6),
           SizedBox(
             width: PersonTile.photoWidth,
-            height: 36,
+            height: 34,
             child: Text(
               widget.name,
               maxLines: 2,
@@ -5762,6 +5865,23 @@ class _PersonTileState extends State<PersonTile> {
               ),
             ),
           ),
+          if (widget.role.isNotEmpty) ...[
+            const SizedBox(height: 2),
+            SizedBox(
+              width: PersonTile.photoWidth,
+              height: 15,
+              child: Text(
+                widget.role,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  height: 1.15,
+                  color: textMuted,
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -6254,7 +6374,11 @@ class _PlaybackPageState extends State<PlaybackPage> {
   bool passthrough = false;
   Offset? doubleTapPosition;
   String seekHint = '';
+  IconData? seekHintIcon;
   Timer? seekHintTimer;
+  Timer? progressHeartbeat;
+  Timer? resumeWatchdog;
+  DateTime? lastPausedReport;
   int subtitleDelay = 0;
   bool autoSubtitleSync = false;
   bool subtitleSyncBusy = false;
@@ -6298,7 +6422,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
   }) {
     if (!mounted) return;
     seekHintTimer?.cancel();
-    setState(() => seekHint = message);
+    setState(() {
+      seekHint = message;
+      seekHintIcon = null;
+    });
     seekHintTimer = Timer(duration, () {
       if (mounted) setState(() => seekHint = '');
     });
@@ -6501,7 +6628,31 @@ class _PlaybackPageState extends State<PlaybackPage> {
     }
     createPlayer('fast');
     bindPlayer();
+    startProgressHeartbeat();
     start();
+  }
+
+  /// Emby expects progress updates even while playback is paused, otherwise
+  /// the server marks the session as stale. Playing sessions report every
+  /// 10 s from the position stream; this timer covers the paused state.
+  void startProgressHeartbeat() {
+    progressHeartbeat?.cancel();
+    progressHeartbeat = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (!mounted) return;
+      final current = plan;
+      if (current == null ||
+          current.method == 'Link' ||
+          widget.item.external) {
+        return;
+      }
+      if (player.state.playing) return;
+      final now = DateTime.now();
+      if (lastPausedReport == null ||
+          now.difference(lastPausedReport!) >= const Duration(seconds: 25)) {
+        lastPausedReport = now;
+        report('Sessions/Playing/Progress');
+      }
+    });
   }
 
   void createPlayer(String mode) {
@@ -6543,11 +6694,16 @@ class _PlaybackPageState extends State<PlaybackPage> {
     });
     isPlaying = player.state.playing;
     playingSub = player.stream.playing.listen((playing) {
-      if (playing) started = true;
+      if (playing) {
+        started = true;
+        resumeWatchdog?.cancel();
+      }
       if (mounted && playing != isPlaying) {
         setState(() => isPlaying = playing);
         unawaited(_publishHandoff(playing: playing));
       }
+      if (!playing) lastPausedReport = DateTime.now();
+      report('Sessions/Playing/Progress');
     });
     buffering = player.stream.buffering.listen((waiting) {
       if (mounted && waiting != bufferingNow) {
@@ -6879,16 +7035,24 @@ class _PlaybackPageState extends State<PlaybackPage> {
         }
         return;
       }
-      if (!retried && current.method != 'Transcode') {
+      final at = player.state.position > Duration.zero
+          ? player.state.position
+          : position;
+      if (current.method == 'Link') {
+        await openMedia(current.url, at);
+        watchStart();
+        return;
+      }
+      if (!retried) {
         retried = true;
         try {
-          final at = player.state.position > Duration.zero
-              ? player.state.position
-              : position;
+          // A paused direct stream or a paused transcode session can be
+          // closed by the server after an idle period: ask Emby for a fresh
+          // playback session and reopen the stream at the same position.
           final next = await openPlan(
             audioIndex: selectedServerAudio,
             sourceId: current.sourceId,
-            forceTranscode: true,
+            forceTranscode: current.method != 'Transcode',
           );
           if (!mounted) return;
           plan = next;
@@ -6901,9 +7065,6 @@ class _PlaybackPageState extends State<PlaybackPage> {
         }
       }
       if (Platform.isAndroid && videoMode != 'software') {
-        final at = player.state.position > Duration.zero
-            ? player.state.position
-            : position;
         await replacePlayer(videoMode == 'fast' ? 'embed' : 'software');
         await openMedia(plan!.url, at);
         watchStart();
@@ -7555,6 +7716,22 @@ class _PlaybackPageState extends State<PlaybackPage> {
     final next = !isPlaying;
     setState(() => isPlaying = next);
     player.playOrPause();
+    report('Sessions/Playing/Progress');
+    scheduleHandoff();
+    reveal();
+    resumeWatchdog?.cancel();
+    if (!next) return;
+    final at = player.state.position > Duration.zero
+        ? player.state.position
+        : position;
+    resumeWatchdog = Timer(const Duration(seconds: 8), () {
+      if (!mounted || !isPlaying || error.isNotEmpty) return;
+      final now = player.state.position;
+      if (now <= at && (!player.state.playing || player.state.buffering)) {
+        nativeError = 'Ripresa dopo la pausa non riuscita.';
+        unawaited(recover());
+      }
+    });
   }
 
   void skipBy(int seconds) {
@@ -7565,9 +7742,14 @@ class _PlaybackPageState extends State<PlaybackPage> {
     seekTo(base + Duration(seconds: seconds));
     if (!mounted) return;
     seekHintTimer?.cancel();
-    setState(() => seekHint = seconds > 0 ? '+$seconds s' : '$seconds s');
+    setState(() {
+      seekHint = '';
+      seekHintIcon = seconds > 0
+          ? Icons.forward_10_rounded
+          : Icons.replay_10_rounded;
+    });
     seekHintTimer = Timer(const Duration(milliseconds: 700), () {
-      if (mounted) setState(() => seekHint = '');
+      if (mounted) setState(() => seekHintIcon = null);
     });
   }
 
@@ -7576,6 +7758,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
     if (current == null || current.method == 'Link' || widget.item.id.isEmpty) {
       return;
     }
+    final at = player.state.position > Duration.zero
+        ? player.state.position
+        : position;
     unawaited(
       widget.emby
           .post(endpoint, {
@@ -7583,9 +7768,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
             'MediaSourceId': current.sourceId,
             if (current.sessionId.isNotEmpty)
               'PlaySessionId': current.sessionId,
-            'PositionTicks': position.inMilliseconds * 10000,
+            'PositionTicks': at.inMilliseconds * 10000,
             'PlayMethod': current.method,
             'IsPaused': !player.state.playing,
+            'CanSeek': true,
           })
           .then((_) {})
           .catchError((_) {}),
@@ -7605,6 +7791,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
     hideTimer?.cancel();
     seekHintTimer?.cancel();
     startWatchdog?.cancel();
+    progressHeartbeat?.cancel();
+    resumeWatchdog?.cancel();
     bufferingTimer?.cancel();
     playingSub?.cancel();
     buffering?.cancel();
@@ -8596,27 +8784,42 @@ class _PlaybackPageState extends State<PlaybackPage> {
                   ),
                 ),
               ),
-            if (seekHint.isNotEmpty)
+            if (seekHintIcon != null || seekHint.isNotEmpty)
               IgnorePointer(
                 child: Center(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 18,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.black54,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Text(
-                      seekHint,
-                      style: const TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
+                  child: seekHintIcon != null
+                      ? Container(
+                          width: 74,
+                          height: 74,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: .52),
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(
+                            seekHintIcon,
+                            size: 40,
+                            color: Colors.white,
+                          ),
+                        )
+                      : Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 18,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black54,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Text(
+                            seekHint,
+                            style: const TextStyle(
+                              fontSize: 22,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
                 ),
               ),
             AnimatedSwitcher(
@@ -9069,22 +9272,25 @@ class _PlaybackPageState extends State<PlaybackPage> {
                                         ),
                                       )
                                     else
-                                      LayoutBuilder(
-                                        builder: (context, constraints) {
-                                          final transport = Row(
+                                      SizedBox(
+                                        height: 70,
+                                        child: FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          child: Row(
                                             mainAxisSize: MainAxisSize.min,
                                             children: [
                                               controlButton(
+                                                Icons.tune_rounded,
+                                                'Esperienza',
+                                                experienceDialog,
+                                              ),
+                                              const SizedBox(width: 12),
+                                              controlButton(
                                                 Icons.replay_10_rounded,
                                                 'Indietro 10 s',
-                                                () => seekTo(
-                                                  position -
-                                                      const Duration(
-                                                        seconds: 10,
-                                                      ),
-                                                ),
+                                                () => skipBy(-10),
                                               ),
-                                              const SizedBox(width: 16),
+                                              const SizedBox(width: 18),
                                               controlButton(
                                                 isPlaying
                                                     ? Icons.pause_rounded
@@ -9095,109 +9301,43 @@ class _PlaybackPageState extends State<PlaybackPage> {
                                                 togglePlay,
                                                 primary: true,
                                               ),
-                                              const SizedBox(width: 16),
+                                              const SizedBox(width: 18),
                                               controlButton(
                                                 Icons.forward_10_rounded,
                                                 'Avanti 10 s',
-                                                () => seekTo(
-                                                  position +
-                                                      const Duration(
-                                                        seconds: 10,
-                                                      ),
-                                                ),
+                                                () => skipBy(10),
                                               ),
-                                            ],
-                                          );
-                                          final tune = controlButton(
-                                            Icons.tune_rounded,
-                                            'Esperienza',
-                                            experienceDialog,
-                                          );
-                                          final toolButtons = [
-                                            controlButton(
-                                              Icons.audiotrack_rounded,
-                                              'Audio',
-                                              () => tracks(true),
-                                            ),
-                                            controlButton(
-                                              Icons.subtitles_rounded,
-                                              'Sottotitoli',
-                                              () => tracks(false),
-                                            ),
-                                            controlButton(
-                                              Icons.high_quality_rounded,
-                                              'Qualità',
-                                              qualityDialog,
-                                            ),
-                                            if (CastController
-                                                .instance
-                                                .available)
+                                              const SizedBox(width: 12),
                                               controlButton(
-                                                Icons.cast_rounded,
-                                                'Trasmetti',
-                                                _castFromPlayer,
+                                                Icons.audiotrack_rounded,
+                                                'Audio',
+                                                () => tracks(true),
                                               ),
-                                          ];
-                                          final tools = Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              for (
-                                                var i = 0;
-                                                i < toolButtons.length;
-                                                i++
-                                              ) ...[
-                                                if (i > 0)
-                                                  const SizedBox(width: 10),
-                                                toolButtons[i],
-                                              ],
-                                            ],
-                                          );
-                                          if (constraints.maxWidth >= 680) {
-                                            return SizedBox(
-                                              height: 64,
-                                              child: Stack(
-                                                alignment: Alignment.center,
-                                                children: [
-                                                  transport,
-                                                  Align(
-                                                    alignment:
-                                                        Alignment.centerLeft,
-                                                    child: tune,
-                                                  ),
-                                                  Align(
-                                                    alignment:
-                                                        Alignment.centerRight,
-                                                    child: tools,
-                                                  ),
-                                                ],
+                                              const SizedBox(width: 12),
+                                              controlButton(
+                                                Icons.subtitles_rounded,
+                                                'Sottotitoli',
+                                                () => tracks(false),
                                               ),
-                                            );
-                                          }
-                                          return Padding(
-                                            padding: const EdgeInsets.only(
-                                              top: 2,
-                                            ),
-                                            child: Column(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                transport,
-                                                const SizedBox(height: 12),
-                                                Wrap(
-                                                  alignment:
-                                                      WrapAlignment.center,
-                                                  crossAxisAlignment:
-                                                      WrapCrossAlignment.center,
-                                                  spacing: 10,
-                                                  runSpacing: 10,
-                                                  children: [
-                                                    tune,
-                                                    ...toolButtons,
-                                                  ],
+                                              const SizedBox(width: 12),
+                                              controlButton(
+                                                Icons.high_quality_rounded,
+                                                'Qualità',
+                                                qualityDialog,
+                                              ),
+                                              if (CastController
+                                                  .instance
+                                                  .available) ...[
+                                                const SizedBox(width: 12),
+                                                controlButton(
+                                                  Icons.cast_rounded,
+                                                  'Trasmetti',
+                                                  _castFromPlayer,
                                                 ),
                                               ],
-                                            ),
-                                          );
-                                        },
+                                            ],
+                                          ),
+                                        ),
                                       ),
                                   ],
                                 ),

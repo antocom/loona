@@ -62,16 +62,75 @@ DateTime? parseDate(dynamic value) {
   return DateTime.tryParse(normalized)?.toLocal();
 }
 
+/// A person linked to a title: an actor with the character name, or a crew
+/// member such as the director or the writer.
+class LoonaPerson {
+  final String id, name, role, type, imageTag;
+  const LoonaPerson({
+    this.id = '',
+    required this.name,
+    this.role = '',
+    this.type = '',
+    this.imageTag = '',
+  });
+  factory LoonaPerson.emby(Map<String, dynamic> m) => LoonaPerson(
+    id: text(m['Id']),
+    name: text(m['Name']),
+    role: text(m['Role']),
+    type: text(m['Type']),
+    imageTag: text(m['PrimaryImageTag']),
+  );
+  String get roleLabel => personRoleLabel(type, role);
+}
+
+/// Turns an Emby person type and role into the short Italian credit label:
+/// the character name for actors, the job for the crew.
+String personRoleLabel(String type, String role) {
+  final normalized = type.toLowerCase().replaceAll(' ', '');
+  final value = role.trim();
+  final acting =
+      normalized == 'actor' ||
+      normalized == 'gueststar' ||
+      normalized == 'guest' ||
+      normalized == 'voice';
+  if (acting) return value.isEmpty ? 'Cast' : value;
+  final mapped = switch (normalized) {
+    'director' => 'Regia',
+    'writer' || 'screenplay' || 'novel' || 'author' => 'Sceneggiatura',
+    'producer' || 'coproducer' => 'Produzione',
+    'executiveproducer' => 'Produzione esecutiva',
+    'composer' || 'music' => 'Colonna sonora',
+    'cinematography' || 'directorofphotography' => 'Fotografia',
+    'editor' => 'Montaggio',
+    'productiondesigner' || 'artdirector' => 'Scenografia',
+    'costumedesigner' => 'Costumi',
+    'makeup' || 'makeupartist' => 'Trucco',
+    'sound' || 'sounddesigner' || 'soundeditor' => 'Suono',
+    'visualeffects' => 'Effetti visivi',
+    'choreographer' => 'Coreografia',
+    'creator' => 'Creazione',
+    'consultant' => 'Consulenza',
+    _ => '',
+  };
+  if (mapped.isNotEmpty) return mapped;
+  if (value.isNotEmpty) return value;
+  if (type.trim().isEmpty) return '';
+  return type[0].toUpperCase() + type.substring(1);
+}
+
 class LoonaItem {
   final String id, title, type, overview, imdb, logo, backdrop, poster, trailer;
   final int year;
-  final bool external, watched;
-  final double resume, duration;
+  final bool external;
+  bool watched;
+  double resume;
+  final double duration;
   final double? communityRating, criticRating, imdbRating;
   final DateTime? dateCreated, lastPlayed;
   final List<String> cast, directors, genres;
+  final List<LoonaPerson> people;
   final Map<String, dynamic> raw;
-  const LoonaItem({
+  LoonaItem({
     required this.id,
     required this.title,
     required this.type,
@@ -94,6 +153,7 @@ class LoonaItem {
     this.cast = const [],
     this.directors = const [],
     this.genres = const [],
+    this.people = const [],
     this.raw = const {},
   });
 
@@ -101,6 +161,11 @@ class LoonaItem {
     final tags = object(m['ImageTags']);
     final providers = object(m['ProviderIds']);
     final user = object(m['UserData']);
+    final people = array(m['People'])
+        .map(object)
+        .map(LoonaPerson.emby)
+        .where((person) => person.name.isNotEmpty)
+        .toList();
     return LoonaItem(
       id: text(m['Id']),
       title: text(m['Name']),
@@ -125,12 +190,11 @@ class LoonaItem {
       imdbRating: double.tryParse(text(m['imdbRating'])),
       dateCreated: parseDate(m['DateCreated']),
       lastPlayed: parseDate(user['LastPlayedDate']),
-      cast: array(
-        m['People'],
-      ).map((p) => text(object(p)['Name'])).where((s) => s.isNotEmpty).toList(),
-      directors: array(m['People'])
-          .where((p) => object(p)['Type'] == 'Director')
-          .map((p) => text(object(p)['Name']))
+      people: people,
+      cast: people.map((p) => p.name).toList(),
+      directors: people
+          .where((p) => p.type == 'Director')
+          .map((p) => p.name)
           .toList(),
       genres: array(m['Genres']).map(text).toList(),
       trailer: trailerUrl(m),
@@ -153,6 +217,13 @@ class LoonaItem {
     logo: text(m['logo']),
     cast: array(m['cast']).map(text).toList(),
     directors: array(m['director']).map(text).toList(),
+    people: [
+      for (final name in array(m['director']).map(text))
+        if (name.isNotEmpty)
+          LoonaPerson(name: name, role: 'Regia', type: 'Director'),
+      for (final name in array(m['cast']).map(text))
+        if (name.isNotEmpty) LoonaPerson(name: name, role: 'Cast', type: 'Actor'),
+    ],
     genres: array(m['genres'] ?? m['genre']).map(text).toList(),
     raw: m,
   );
@@ -278,7 +349,7 @@ class EmbyClient {
 
   Map<String, String> get headers => {
     'X-Emby-Authorization':
-        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.9.1"',
+        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.9.2"',
     if (token.isNotEmpty) 'X-Emby-Token': token,
   };
 
@@ -311,6 +382,26 @@ class EmbyClient {
       throw EmbyHttpError(response.statusCode);
     }
     return response.body.isEmpty ? {} : object(jsonDecode(response.body));
+  }
+
+  Future<void> delete(String path) async {
+    final response = await httpClient
+        .delete(endpoint(path), headers: headers)
+        .timeout(const Duration(seconds: 30));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw EmbyHttpError(response.statusCode);
+    }
+  }
+
+  /// Marks an item as watched (POST PlayedItems) or not watched (DELETE).
+  Future<void> setWatched(String itemId, bool watched) async {
+    if (userId.isEmpty || itemId.isEmpty) return;
+    final path = 'Users/$userId/PlayedItems/$itemId';
+    if (watched) {
+      await post(path, {});
+    } else {
+      await delete(path);
+    }
   }
 
   Future<void> login(String address, String username, String password) async {

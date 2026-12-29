@@ -37,7 +37,29 @@ struct TMDBPerson: Codable, Hashable, Identifiable {
     var known_for_department: String?
     var biography: String?
     var imageURL: URL? { TMDBCatalog.imageURL(profile_path, size: "w342") }
-    var role: String { character.flatMap { $0.isEmpty ? nil : $0 } ?? job ?? known_for_department ?? "" }
+    var role: String {
+        if let character, !character.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return character }
+        return TMDBPerson.localizedJob(job ?? known_for_department ?? "")
+    }
+    static func localizedJob(_ raw: String) -> String {
+        switch raw.lowercased() {
+        case "director", "directing": return "Regia"
+        case "writer", "screenplay", "story", "novel", "author", "teleplay", "writing": return "Sceneggiatura"
+        case "producer", "co-producer", "associate producer", "production": return "Produzione"
+        case "executive producer": return "Produzione esecutiva"
+        case "composer", "original music composer", "music": return "Colonna sonora"
+        case "director of photography", "cinematography", "camera": return "Fotografia"
+        case "editor", "editing": return "Montaggio"
+        case "production design", "art direction", "production designer", "art": return "Scenografia"
+        case "costume design", "costumes": return "Costumi"
+        case "makeup", "makeup artist", "hair": return "Trucco"
+        case "sound", "sound designer", "sound re-recording mixer", "sound editor": return "Suono"
+        case "visual effects": return "Effetti visivi"
+        case "acting", "actress": return "Cast"
+        case "crew": return "Troupe"
+        default: return raw
+        }
+    }
     var link: URL { URL(string: "https://www.themoviedb.org/person/\(id)")! }
 }
 

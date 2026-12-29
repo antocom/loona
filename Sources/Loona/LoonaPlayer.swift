@@ -57,15 +57,17 @@ private struct PlayerIcon: View {
     let symbol: String
     let label: String
     var emphasized = false
+    var active = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: emphasized ? 22 : 17, weight: .semibold))
-                .foregroundStyle(emphasized ? LoonaStyle.background : .white)
+                .foregroundStyle(emphasized ? LoonaStyle.background : (active ? LoonaStyle.accent : .white))
                 .frame(width: emphasized ? 50 : 38, height: emphasized ? 50 : 38)
-                .background(emphasized ? LoonaStyle.accent : .white.opacity(0.10), in: Circle())
+                .background(emphasized ? LoonaStyle.accent : (active ? LoonaStyle.accent.opacity(0.22) : .white.opacity(0.10)), in: Circle())
+                .overlay(Circle().strokeBorder(active ? LoonaStyle.accent.opacity(0.55) : .clear))
         }
         .buttonStyle(.plain)
         .help(label)
@@ -708,25 +710,17 @@ struct PlayerScreen: View {
                     Slider(value: Binding(get: { store.muted ? 0 : store.volume }, set: { store.setVolume($0) }),
                            in: 0...1, onEditingChanged: { volumeEditing = $0; reveal() })
                         .frame(width: 80).tint(LoonaStyle.accent).accessibilityLabel("Volume")
-                    PlayerPillButton(title: "Audio", symbol: "waveform", active: openMenu == .audio) {
-                        openMenu = openMenu == .audio ? nil : .audio
-                        reveal()
-                    }
-                    PlayerPillButton(title: "Sottotitoli", symbol: "captions.bubble", active: openMenu == .subtitles) {
-                        openMenu = openMenu == .subtitles ? nil : .subtitles
-                        reveal()
-                    }
-                    PlayerPillButton(title: "Esperienza", symbol: "sparkles", active: experienceVisible) {
-                        experienceVisible = true
-                        reveal()
-                    }
                     PlayerIcon(symbol: "arrow.up.left.and.arrow.down.right", label: "Schermo intero") {
                         NSApp.keyWindow?.toggleFullScreen(nil)
                         reveal()
                     }
                     .keyboardShortcut("f", modifiers: [.control, .command])
                 }
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
+                    PlayerIcon(symbol: "sparkles", label: "Esperienza", active: experienceVisible) {
+                        experienceVisible = true
+                        reveal()
+                    }
                     PlayerIcon(symbol: "gobackward.10", label: "Indietro di 10 secondi") {
                         store.seek(to: store.playbackTime - 10); reveal()
                     }
@@ -741,6 +735,14 @@ struct PlayerScreen: View {
                         store.seek(to: store.playbackTime + 10); reveal()
                     }
                     .keyboardShortcut(.rightArrow, modifiers: [])
+                    PlayerIcon(symbol: "waveform", label: "Audio", active: openMenu == .audio) {
+                        openMenu = openMenu == .audio ? nil : .audio
+                        reveal()
+                    }
+                    PlayerIcon(symbol: "captions.bubble", label: "Sottotitoli", active: openMenu == .subtitles) {
+                        openMenu = openMenu == .subtitles ? nil : .subtitles
+                        reveal()
+                    }
                 }
             }
             .font(.system(size: 13, weight: .medium))

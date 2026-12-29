@@ -49,7 +49,27 @@ enum CreditSource: Hashable, Identifiable {
     }
     var role: String {
         switch self {
-        case .emby(let person): return person.Role ?? person.Type ?? ""
+        case .emby(let person):
+            let type = (person.Type ?? "").lowercased().replacingOccurrences(of: " ", with: "")
+            let role = (person.Role ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if ["actor", "gueststar", "guest", "voice"].contains(type) {
+                return role.isEmpty ? "Cast" : role
+            }
+            let jobs = [
+                "director": "Regia", "writer": "Sceneggiatura", "screenplay": "Sceneggiatura",
+                "novel": "Sceneggiatura", "author": "Sceneggiatura", "producer": "Produzione",
+                "coproducer": "Produzione", "executiveproducer": "Produzione esecutiva",
+                "composer": "Colonna sonora", "music": "Colonna sonora",
+                "cinematography": "Fotografia", "directorofphotography": "Fotografia",
+                "editor": "Montaggio", "productiondesigner": "Scenografia",
+                "artdirector": "Scenografia", "costumedesigner": "Costumi",
+                "makeup": "Trucco", "makeupartist": "Trucco", "sound": "Suono",
+                "sounddesigner": "Suono", "soundeditor": "Suono", "visualeffects": "Effetti visivi",
+                "choreographer": "Coreografia", "creator": "Creazione", "consultant": "Consulenza"
+            ]
+            if let label = jobs[type] { return label }
+            if !role.isEmpty { return role }
+            return person.Type ?? ""
         case .imdb(let person):
             switch person.role {
             case "director": return "Regia"

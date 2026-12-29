@@ -73,8 +73,8 @@ void main() {
     expect(episode.backdrop, 'series-backdrop');
   });
   test('Series and season children follow Emby parent ids in order', () {
-    final series = const LoonaItem(id: 'series', title: 'Serie', type: 'Series');
-    final season = const LoonaItem(id: 'season', title: 'Stagione', type: 'Season');
+    final series = LoonaItem(id: 'series', title: 'Serie', type: 'Series');
+    final season = LoonaItem(id: 'season', title: 'Stagione', type: 'Season');
     final firstSeason = LoonaItem.emby({
       'Id': 'season',
       'Name': 'Stagione 1',
@@ -193,7 +193,7 @@ void main() {
     client.tvVideoCodecs = 'h264,hevc';
     client.tvAudioCodecs = 'aac,ac3';
     await client.playback(
-      const LoonaItem(id: '1', title: 'Film', type: 'Movie'),
+      LoonaItem(id: '1', title: 'Film', type: 'Movie'),
       television: true,
     );
   });
@@ -348,7 +348,7 @@ void main() {
       }),
     );
     final suggestions = await client.similar(
-      const LoonaItem(
+      LoonaItem(
         id: 'tt7654321',
         title: 'Serie',
         type: 'Series',
@@ -389,7 +389,7 @@ void main() {
       client.token = 'test';
       client.userId = 'user';
       final plan = await client.playback(
-        const LoonaItem(id: '1', title: 'Film', type: 'Movie'),
+        LoonaItem(id: '1', title: 'Film', type: 'Movie'),
       );
       expect(plan.method, 'DirectPlay');
       expect(plan.url.queryParameters['MediaSourceId'], 'original');
@@ -433,7 +433,7 @@ void main() {
       client.token = 'test';
       client.userId = 'user';
       final plan = await client.playback(
-        const LoonaItem(id: '1', title: 'Film', type: 'Movie'),
+        LoonaItem(id: '1', title: 'Film', type: 'Movie'),
         audioIndex: 3,
         sourceId: 'original',
       );
@@ -478,7 +478,7 @@ void main() {
     client.token = 'test';
     client.userId = 'user';
     final plan = await client.playback(
-      const LoonaItem(id: '1', title: 'Film', type: 'Movie'),
+      LoonaItem(id: '1', title: 'Film', type: 'Movie'),
       audioIndex: 3,
       subtitleIndex: 5,
       sourceId: 'original',
@@ -513,7 +513,7 @@ void main() {
     client.token = 'test';
     client.userId = 'user';
     final plan = await client.playback(
-      const LoonaItem(id: '1', title: 'Film', type: 'Movie'),
+      LoonaItem(id: '1', title: 'Film', type: 'Movie'),
       television: true,
       maxStreamingBitrate: 20000000,
     );
