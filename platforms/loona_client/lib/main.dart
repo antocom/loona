@@ -4431,6 +4431,7 @@ class _DetailPageState extends State<DetailPage>
   List<LoonaPerson> people = [];
   bool watched = false;
   bool watchedBusy = false;
+  bool deleteBusy = false;
   double? supplementalRating;
   Uri? externalLogo;
   String notice = '';
@@ -4698,6 +4699,61 @@ class _DetailPageState extends State<DetailPage>
       setState(() => watchedBusy = false);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Aggiornamento non riuscito: $e')),
+      );
+    }
+  }
+
+  Future<void> deleteFromLibrary() async {
+    if (item.external || deleteBusy) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Elimina dalla libreria'),
+        content: Text(
+          'Eliminare «${item.title}»? Il file viene rimosso dal server Emby e non si può recuperare.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Annulla'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xffd64545),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Elimina'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => deleteBusy = true);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await widget.emby.deleteItem(item.id);
+      if (!mounted) return;
+      stopTheme();
+      removeLibraryItem(widget.library, item);
+      Navigator.of(context).pop();
+      messenger.showSnackBar(
+        SnackBar(content: Text('«${item.title}» eliminato dalla libreria.')),
+      );
+    } on EmbyHttpError catch (e) {
+      if (!mounted) return;
+      setState(() => deleteBusy = false);
+      final message = e.status == 403
+          ? 'Eliminazione non consentita per questo account Emby.'
+          : e.status == 401
+          ? 'Eliminazione non riuscita: sessione Emby scaduta.'
+          : 'Eliminazione non riuscita. Riprova.';
+      messenger.showSnackBar(SnackBar(content: Text(message)));
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => deleteBusy = false);
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Eliminazione non riuscita. Riprova.')),
       );
     }
   }
@@ -5357,6 +5413,16 @@ class _DetailPageState extends State<DetailPage>
                                         ? 'Segna non visto'
                                         : 'Segna visto'),
                               toggleWatched,
+                            ),
+                          if (!item.external &&
+                              ['Movie', 'Episode', 'Series', 'Season']
+                                  .contains(item.type))
+                            _actionButton(
+                              Icons.delete_outline_rounded,
+                              deleteBusy
+                                  ? 'Eliminazione…'
+                                  : 'Elimina dalla libreria',
+                              deleteFromLibrary,
                             ),
                           if (!item.external &&
                               ['Movie', 'Episode'].contains(item.type))
@@ -6371,7 +6437,11 @@ class _PlaybackPageState extends State<PlaybackPage> {
   StreamSubscription<Duration>? durations;
   int lastReport = -10;
   PlayerQuality quality = playerQualities.first;
-  bool retried = false, recovering = false, controls = true;
+  int recoveryAttempts = 0;
+  bool recovering = false, controls = true;
+  Timer? recoverTimer;
+  DateTime? playStartedAt;
+  DateTime? pausedAt;
   bool isPlaying = false;
   bool bufferingNow = false;
   bool passthrough = false;
@@ -6392,6 +6462,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   List<MediaChapter> chapters = const [];
   final Set<int> skippedChapters = {};
   final FocusNode experienceFocus = FocusNode(debugLabel: 'Experience');
+  final FocusNode infoFocus = FocusNode(debugLabel: 'Info');
   SubtitleAppearance subtitleAppearance = const SubtitleAppearance();
   VideoLook videoLook = VideoLook.standard;
   DialogueBoost dialogueBoost = DialogueBoost.off;
@@ -6402,6 +6473,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   Timer? handoffTimer;
   Timer? hideTimer;
   String error = '';
+  LoonaItem? detailItem;
   static const timeStyle = TextStyle(
     fontSize: 12.5,
     fontWeight: FontWeight.w600,
@@ -6704,19 +6776,23 @@ class _PlaybackPageState extends State<PlaybackPage> {
         return;
       }
       nativeError = cleanError(message);
-      recover();
+      scheduleRecover();
     });
     isPlaying = player.state.playing;
     playingSub = player.stream.playing.listen((playing) {
       if (playing) {
         started = true;
+        playStartedAt = DateTime.now();
+        pausedAt = null;
         resumeWatchdog?.cancel();
+      } else {
+        pausedAt ??= DateTime.now();
+        lastPausedReport = DateTime.now();
       }
       if (mounted && playing != isPlaying) {
         setState(() => isPlaying = playing);
         unawaited(_publishHandoff(playing: playing));
       }
-      if (!playing) lastPausedReport = DateTime.now();
       report('Sessions/Playing/Progress');
     });
     buffering = player.stream.buffering.listen((waiting) {
@@ -6765,6 +6841,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
         ('audio-channels', 'auto'),
         ('cache', 'yes'),
         ('cache-secs', '20'),
+        (
+          'stream-lavf-o',
+          'reconnect=1,reconnect_streamed=1,reconnect_delay_max=2',
+        ),
         ('video-sync', 'audio'),
         ('framedrop', 'vo'),
       ]) {
@@ -6989,6 +7069,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
       position = Duration(seconds: resumeAt < 0 ? 0 : resumeAt);
       playhead.value = position;
       await nativeReady;
+      recoveryAttempts = 0;
       await openMedia(plan!.url, position);
       watchStart();
       if (!widget.item.external) unawaited(_loadChapters());
@@ -7066,8 +7147,19 @@ class _PlaybackPageState extends State<PlaybackPage> {
     return 'Riproduzione non riuscita. Verifica il server e il formato.';
   }
 
+  /// Coalesces the burst of error lines that a single network failure sends
+  /// to the player before starting one recovery.
+  void scheduleRecover() {
+    if (!mounted || recovering) return;
+    recoverTimer?.cancel();
+    recoverTimer = Timer(const Duration(milliseconds: 700), () {
+      if (mounted) unawaited(recover());
+    });
+  }
+
   Future<void> recover() async {
     if (!mounted || recovering) return;
+    recoverTimer?.cancel();
     recovering = true;
     try {
       final current = plan;
@@ -7088,28 +7180,44 @@ class _PlaybackPageState extends State<PlaybackPage> {
         watchStart();
         return;
       }
-      if (!retried) {
-        retried = true;
+      final playingSince = playStartedAt;
+      if (playingSince != null &&
+          DateTime.now().difference(playingSince) >
+              const Duration(seconds: 10)) {
+        // Playback ran for a while before the error: start over with a
+        // quiet retry instead of counting the old attempts.
+        recoveryAttempts = 0;
+      }
+      // A paused stream or a dropped network connection (for example an iPad
+      // read timeout) can close the stream at any point: keep asking Emby for
+      // a fresh session and reopen at the same position without showing an
+      // error, first with the same stream and then with a transcode.
+      while (recoveryAttempts < maxPlaybackRecoveryAttempts) {
+        recoveryAttempts += 1;
+        final attempt = recoveryAttempts;
+        await Future<void>.delayed(playbackRecoveryDelay(attempt));
+        if (!mounted) return;
         try {
-          // A paused direct stream or a paused transcode session can be
-          // closed by the server after an idle period: ask Emby for a fresh
-          // playback session and reopen the stream at the same position.
           final next = await openPlan(
             audioIndex: selectedServerAudio,
             sourceId: current.sourceId,
-            forceTranscode: current.method != 'Transcode',
+            forceTranscode: playbackRecoveryTranscodes(current.method, attempt),
           );
           if (!mounted) return;
           plan = next;
           await openMedia(next.url, at);
           watchStart();
+          if (mounted && error.isNotEmpty) {
+            setState(() => error = '');
+          }
           await reapplySubtitle();
           return;
         } catch (_) {
-          // Try the other player modes below.
+          // Try again with a fresh session or a transcode stream.
         }
       }
       if (Platform.isAndroid && videoMode != 'software') {
+        recoveryAttempts = 0;
         await replacePlayer(videoMode == 'fast' ? 'embed' : 'software');
         await openMedia(plan!.url, at);
         watchStart();
@@ -7596,6 +7704,108 @@ class _PlaybackPageState extends State<PlaybackPage> {
     );
   }
 
+  /// Loads the full Emby item so the info panel shows the plot and cast even
+  /// when playback started from a light library entry.
+  Future<LoonaItem> loadInfoItem() async {
+    final cached = detailItem;
+    if (cached != null) return cached;
+    if (widget.item.external ||
+        widget.emby.base == null ||
+        widget.item.id.isEmpty) {
+      return widget.item;
+    }
+    try {
+      final data = await widget.emby.get(
+        'Users/${widget.emby.userId}/Items/${widget.item.id}',
+        {'Fields': 'Overview,People'},
+      );
+      final fresh = LoonaItem.emby(data);
+      if (mounted) setState(() => detailItem = fresh);
+      return fresh;
+    } catch (_) {
+      return widget.item;
+    }
+  }
+
+  /// Emby-style bottom info panel: tabs "Trama" and "Cast" over the player.
+  Future<void> infoDialog() async {
+    final future = loadInfoItem();
+    if (widget.tv) {
+      await _playerDialog<void>(
+        (dialogContext) => AlertDialog(
+          title: const Text('Trama e cast'),
+          content: FutureBuilder<LoonaItem>(
+            future: future,
+            initialData: widget.item,
+            builder: (context, snapshot) => PlayerInfoTabs(
+              item: snapshot.data ?? widget.item,
+              emby: widget.emby,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Chiudi'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+    dialogOpen = true;
+    hideTimer?.cancel();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) {
+        final screen = MediaQuery.sizeOf(sheetContext);
+        return Container(
+          height: math.min(screen.height * 0.72, 520),
+          padding: EdgeInsets.fromLTRB(
+            18,
+            10,
+            18,
+            18 + MediaQuery.paddingOf(sheetContext).bottom,
+          ),
+          decoration: const BoxDecoration(
+            color: Color(0xff12141f),
+            borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+            border: Border(
+              top: BorderSide(color: Color(0x1fffffff)),
+            ),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 42,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: .28),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Expanded(
+                child: FutureBuilder<LoonaItem>(
+                  future: future,
+                  initialData: widget.item,
+                  builder: (context, snapshot) => PlayerInfoTabs(
+                    item: snapshot.data ?? widget.item,
+                    emby: widget.emby,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    dialogOpen = false;
+    if (mounted) reveal();
+  }
+
   Future<void> diagnosticsDialog() async {
     await _playerDialog<void>(
       (_) => _DiagnosticsDialog(
@@ -7671,8 +7881,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
       if (!mounted) return;
       setState(() {
         plan = nextPlan;
-        retried = next.transcode;
       });
+      recoveryAttempts = 0;
       await reapplySubtitle();
     } catch (e) {
       await prefs.setString('playerQuality', previous.id);
@@ -7753,8 +7963,26 @@ class _PlaybackPageState extends State<PlaybackPage> {
 
   void togglePlay() {
     final next = !isPlaying;
+    if (next && error.isNotEmpty) {
+      unawaited(retryPlayback());
+      return;
+    }
+    final paused = pausedAt;
+    final stalePause =
+        next &&
+        paused != null &&
+        DateTime.now().difference(paused) > const Duration(seconds: 20) &&
+        plan != null &&
+        plan!.method != 'Link' &&
+        !recovering;
     setState(() => isPlaying = next);
-    player.playOrPause();
+    if (stalePause) {
+      // Emby can close a stream paused for a long time: renew it and resume
+      // at the same position instead of waiting for a network timeout.
+      unawaited(recover());
+    } else {
+      player.playOrPause();
+    }
     report('Sessions/Playing/Progress');
     scheduleHandoff();
     reveal();
@@ -7771,6 +7999,29 @@ class _PlaybackPageState extends State<PlaybackPage> {
         unawaited(recover());
       }
     });
+  }
+
+  /// Reopens the stream from the error banner instead of making the user
+  /// leave and play the title again.
+  Future<void> retryPlayback() async {
+    if (plan == null) {
+      if (mounted) {
+        setState(() {
+          error = '';
+          nativeError = '';
+        });
+      }
+      await start();
+      return;
+    }
+    recoveryAttempts = 0;
+    if (mounted) {
+      setState(() {
+        error = '';
+        nativeError = '';
+      });
+    }
+    await recover();
   }
 
   void skipBy(int seconds) {
@@ -7819,6 +8070,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
 
   @override
   void dispose() {
+    recoverTimer?.cancel();
     report('Sessions/Playing/Stopped');
     handoffTimer?.cancel();
     unawaited(_publishHandoff(playing: false, at: position));
@@ -7845,6 +8097,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     subtitleFocus.dispose();
     qualityFocus.dispose();
     experienceFocus.dispose();
+    infoFocus.dispose();
     if (!widget.tv && (Platform.isAndroid || Platform.isIOS)) {
       SystemChrome.setPreferredOrientations([
         DeviceOrientation.portraitUp,
@@ -8662,11 +8915,16 @@ class _PlaybackPageState extends State<PlaybackPage> {
     },
     audioFocus: {
       TraversalDirection.left: forwardFocus,
+      TraversalDirection.right: infoFocus,
+      TraversalDirection.up: seekFocus,
+    },
+    infoFocus: {
+      TraversalDirection.left: audioFocus,
       TraversalDirection.right: subtitleFocus,
       TraversalDirection.up: seekFocus,
     },
     subtitleFocus: {
-      TraversalDirection.left: audioFocus,
+      TraversalDirection.left: infoFocus,
       TraversalDirection.right: qualityFocus,
       TraversalDirection.up: seekFocus,
     },
@@ -8750,6 +9008,18 @@ class _PlaybackPageState extends State<PlaybackPage> {
                           skipBy(10);
                         } else {
                           togglePlay();
+                        }
+                      },
+                onVerticalDragEnd: widget.tv
+                    ? null
+                    : (details) {
+                        final velocity = details.primaryVelocity ?? 0;
+                        if (velocity < -350) {
+                          reveal();
+                          unawaited(infoDialog());
+                        } else if (velocity > 350 && controls) {
+                          hideTimer?.cancel();
+                          setState(() => controls = false);
                         }
                       },
               ),
@@ -9081,25 +9351,41 @@ class _PlaybackPageState extends State<PlaybackPage> {
                               ),
                               const Spacer(),
                               if (error.isNotEmpty)
-                                Container(
-                                  margin: const EdgeInsets.symmetric(
-                                    horizontal: 24,
-                                  ),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 20,
-                                    vertical: 14,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: surface.withValues(alpha: .92),
-                                    borderRadius: BorderRadius.circular(14),
-                                    border: Border.all(color: line),
-                                  ),
-                                  child: Text(
-                                    error,
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 15,
+                                GestureDetector(
+                                  onTap: retryPlayback,
+                                  child: Container(
+                                    margin: const EdgeInsets.symmetric(
+                                      horizontal: 24,
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 20,
+                                      vertical: 14,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: surface.withValues(alpha: .92),
+                                      borderRadius: BorderRadius.circular(14),
+                                      border: Border.all(color: line),
+                                    ),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          error,
+                                          textAlign: TextAlign.center,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 15,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 6),
+                                        const Text(
+                                          'Tocca per riprovare',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: textMuted,
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
                                 ),
@@ -9331,6 +9617,13 @@ class _PlaybackPageState extends State<PlaybackPage> {
                                             ),
                                             const SizedBox(width: 12),
                                             controlButton(
+                                              Icons.info_outline_rounded,
+                                              'Trama e cast',
+                                              infoDialog,
+                                              focusNode: infoFocus,
+                                            ),
+                                            const SizedBox(width: 12),
+                                            controlButton(
                                               Icons.subtitles_rounded,
                                               'Sottotitoli',
                                               () => tracks(false),
@@ -9390,6 +9683,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
                                               ),
                                               const SizedBox(width: 12),
                                               controlButton(
+                                                Icons.info_outline_rounded,
+                                                'Trama e cast',
+                                                infoDialog,
+                                              ),
+                                              const SizedBox(width: 12),
+                                              controlButton(
                                                 Icons.subtitles_rounded,
                                                 'Sottotitoli',
                                                 () => tracks(false),
@@ -9431,6 +9730,173 @@ class _PlaybackPageState extends State<PlaybackPage> {
     return FocusTraversalGroup(
       policy: PlayerTraversalPolicy(_tvMoves()),
       child: screen,
+    );
+  }
+}
+
+/// Shared Emby-style info panel with the "Trama" and "Cast" tabs, used by
+/// the phone, tablet, desktop and TV players.
+class PlayerInfoTabs extends StatelessWidget {
+  final LoonaItem item;
+  final EmbyClient emby;
+  final double height;
+  const PlayerInfoTabs({
+    super.key,
+    required this.item,
+    required this.emby,
+    this.height = 380,
+  });
+
+  Widget _castTile(LoonaPerson person) {
+    Uri? photo;
+    if (person.id.isNotEmpty && person.imageTag.isNotEmpty) {
+      photo = emby.endpoint(
+        'Items/${person.id}/Images/Primary',
+        {'maxWidth': '160'},
+      );
+    }
+    final role = person.roleLabel;
+    return Container(
+      width: 210,
+      padding: const EdgeInsets.all(9),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: .05),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.white.withValues(alpha: .08)),
+      ),
+      child: Row(
+        children: [
+          ClipOval(
+            child: SizedBox(
+              width: 42,
+              height: 42,
+              child: Artwork(
+                url: photo,
+                headers: emby.headers,
+                fallback: const ColoredBox(
+                  color: panel,
+                  child: Icon(
+                    Icons.person_rounded,
+                    size: 22,
+                    color: textMuted,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  person.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: textMain,
+                  ),
+                ),
+                if (role.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    role,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 11.5, color: textMuted),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final people = item.people;
+    return SizedBox(
+      width: 480,
+      height: height,
+      child: DefaultTabController(
+      length: 2,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: .06),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: Colors.white.withValues(alpha: .08)),
+            ),
+            child: TabBar(
+              dividerColor: Colors.transparent,
+              indicatorSize: TabBarIndicatorSize.tab,
+              indicator: BoxDecoration(
+                color: accent.withValues(alpha: .26),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              labelColor: Colors.white,
+              unselectedLabelColor: textMuted,
+              labelStyle: const TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+              ),
+              unselectedLabelStyle: const TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+              ),
+              tabs: const [Tab(text: 'Trama'), Tab(text: 'Cast')],
+            ),
+          ),
+          const SizedBox(height: 14),
+          Expanded(
+            child: TabBarView(
+              children: [
+                SingleChildScrollView(
+                  child: Align(
+                    alignment: Alignment.topLeft,
+                    child: Text(
+                      item.overview.isEmpty
+                          ? 'Nessuna trama disponibile.'
+                          : item.overview,
+                      style: const TextStyle(
+                        fontSize: 14.5,
+                        height: 1.5,
+                        color: Color(0xd9f3f1fb),
+                      ),
+                    ),
+                  ),
+                ),
+                people.isEmpty
+                    ? const Align(
+                        alignment: Alignment.topLeft,
+                        child: Text(
+                          'Nessun cast disponibile.',
+                          style: TextStyle(fontSize: 14, color: textMuted),
+                        ),
+                      )
+                    : SingleChildScrollView(
+                        child: Wrap(
+                          spacing: 10,
+                          runSpacing: 10,
+                          children: [
+                            for (final person in people) _castTile(person),
+                          ],
+                        ),
+                      ),
+              ],
+            ),
+          ),
+        ],
+      ),
+      ),
     );
   }
 }

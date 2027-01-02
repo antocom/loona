@@ -110,6 +110,8 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
   final FocusNode backFocus = FocusNode(debugLabel: 'TVBack');
   final FocusNode seekFocus = FocusNode(debugLabel: 'TVSeek');
   final FocusNode experienceFocus = FocusNode(debugLabel: 'TVExperience');
+  final FocusNode infoFocus = FocusNode(debugLabel: 'TVInfo');
+  LoonaItem? detailItem;
   final FocusNode rewindFocus = FocusNode(debugLabel: 'TVRewind');
   final FocusNode playFocus = FocusNode(debugLabel: 'TVPlay');
   final FocusNode forwardFocus = FocusNode(debugLabel: 'TVForward');
@@ -226,6 +228,7 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
       backFocus,
       seekFocus,
       experienceFocus,
+      infoFocus,
       rewindFocus,
       playFocus,
       forwardFocus,
@@ -645,9 +648,7 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
       }
       if (mounted) {
         setState(
-          () => error = nativeError.isEmpty
-              ? 'Riproduzione non riuscita. Verifica il server e il formato.'
-              : 'Riproduzione non riuscita. Verifica il server e il formato.\n$nativeError',
+          () => error = 'Riproduzione non riuscita. Verifica il server e il formato.',
         );
       }
     } finally {
@@ -866,11 +867,16 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
     },
     audioFocus: {
       TraversalDirection.left: forwardFocus,
+      TraversalDirection.right: infoFocus,
+      TraversalDirection.up: seekFocus,
+    },
+    infoFocus: {
+      TraversalDirection.left: audioFocus,
       TraversalDirection.right: subtitleFocus,
       TraversalDirection.up: seekFocus,
     },
     subtitleFocus: {
-      TraversalDirection.left: audioFocus,
+      TraversalDirection.left: infoFocus,
       TraversalDirection.right: qualityFocus,
       TraversalDirection.up: seekFocus,
     },
@@ -1612,6 +1618,51 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
     }
   }
 
+  Future<LoonaItem> _loadInfoItem() async {
+    final cached = detailItem;
+    if (cached != null) return cached;
+    if (widget.item.external ||
+        widget.emby.base == null ||
+        widget.item.id.isEmpty) {
+      return widget.item;
+    }
+    try {
+      final data = await widget.emby.get(
+        'Users/${widget.emby.userId}/Items/${widget.item.id}',
+        {'Fields': 'Overview,People'},
+      );
+      final fresh = LoonaItem.emby(data);
+      if (mounted) setState(() => detailItem = fresh);
+      return fresh;
+    } catch (_) {
+      return widget.item;
+    }
+  }
+
+  /// Emby-style info panel with the "Trama" and "Cast" tabs.
+  Future<void> _infoDialog() async {
+    final future = _loadInfoItem();
+    await playerDialog<void>(
+      (dialogContext) => AlertDialog(
+        title: const Text('Trama e cast'),
+        content: FutureBuilder<LoonaItem>(
+          future: future,
+          initialData: widget.item,
+          builder: (context, snapshot) => PlayerInfoTabs(
+            item: snapshot.data ?? widget.item,
+            emby: widget.emby,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Chiudi'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _chaptersDialog() async {
     await playerDialog<void>(
       (dialogContext) => AlertDialog(
@@ -2028,6 +2079,13 @@ class _TvPlaybackPageState extends State<TvPlaybackPage> {
                                             'Audio',
                                             _audioDialog,
                                             focusNode: audioFocus,
+                                          ),
+                                          const SizedBox(width: 12),
+                                          controlButton(
+                                            Icons.info_outline_rounded,
+                                            'Trama e cast',
+                                            _infoDialog,
+                                            focusNode: infoFocus,
                                           ),
                                           const SizedBox(width: 12),
                                           controlButton(

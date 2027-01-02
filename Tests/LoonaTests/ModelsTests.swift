@@ -46,6 +46,17 @@ final class ModelsTests: XCTestCase {
         XCTAssertTrue(LibraryCatalog.children(of: other, in: catalog).isEmpty)
     }
 
+    func testDeletingItemRemovesItsChildren() {
+        let movie = MediaItem(id: "m", title: "Film", kind: "Movie")
+        let series = MediaItem(id: "s", title: "Serie", kind: "Series")
+        let season = MediaItem(id: "s1", title: "Stagione", kind: "Season", seriesID: "s", parentID: "s")
+        let episode = MediaItem(id: "e1", title: "Episodio", kind: "Episode", seriesID: "s", seasonID: "s1")
+        let library = [movie, series, season, episode]
+        XCTAssertEqual(LibraryCatalog.removing(movie, from: library).map(\.id), ["s", "s1", "e1"])
+        XCTAssertTrue(LibraryCatalog.removing(series, from: library).map(\.id).contains("m"))
+        XCTAssertEqual(LibraryCatalog.removing(series, from: library).count, 1)
+    }
+
     func testEpisodeMetadataDecoding() throws {
         let json = """
         {"Id":"e","Name":"Episodio","Type":"Episode","SeriesId":"s","SeasonId":"t",

@@ -73,6 +73,18 @@ void main() {
     expect(target.seconds, 10);
   });
 
+  test('Playback recovery retries direct streams, then transcodes', () {
+    expect(playbackRecoveryTranscodes('DirectPlay', 1), isFalse);
+    expect(playbackRecoveryTranscodes('DirectPlay', 2), isTrue);
+    expect(playbackRecoveryTranscodes('DirectStream', 1), isFalse);
+    expect(playbackRecoveryTranscodes('Transcode', 1), isTrue);
+    expect(maxPlaybackRecoveryAttempts, greaterThan(1));
+    expect(
+      playbackRecoveryDelay(2),
+      greaterThan(playbackRecoveryDelay(1)),
+    );
+  });
+
   test('Track memory keeps audio and subtitle choices per series or genre', () {
     final stored = encodeTrackMemory(const {}, audio: 'jpn', subtitle: 'ita');
     expect(decodeTrackMemory(stored), {'audio': 'jpn', 'subtitle': 'ita'});

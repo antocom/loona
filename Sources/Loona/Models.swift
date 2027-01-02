@@ -180,6 +180,19 @@ enum LibraryCatalog {
         }
     }
 
+    static func removing(_ item: MediaItem, from items: [MediaItem]) -> [MediaItem] {
+        items.filter { entry in
+            if entry.id == item.id { return false }
+            if item.kind == "Series" {
+                return entry.seriesID != item.id && entry.parentID != item.id
+            }
+            if item.kind == "Season" {
+                return entry.seasonID != item.id && entry.parentID != item.id
+            }
+            return true
+        }
+    }
+
     static func children(of parent: MediaItem, in items: [MediaItem]) -> [MediaItem] {
         let children: [MediaItem]
         if parent.kind == "Series" {

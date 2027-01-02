@@ -103,6 +103,47 @@ void main() {
       'episode-2',
     ]);
   });
+  test('Deleting an item removes it and its children from the library', () {
+    final movie = LoonaItem.emby({'Id': 'movie', 'Name': 'Film', 'Type': 'Movie'});
+    final series = LoonaItem.emby({
+      'Id': 'series',
+      'Name': 'Serie',
+      'Type': 'Series',
+    });
+    final season = LoonaItem.emby({
+      'Id': 'season',
+      'Name': 'Stagione',
+      'Type': 'Season',
+      'SeriesId': 'series',
+    });
+    final episode = LoonaItem.emby({
+      'Id': 'episode',
+      'Name': 'Episodio',
+      'Type': 'Episode',
+      'SeriesId': 'series',
+      'SeasonId': 'season',
+    });
+    final library = [movie, series, season, episode];
+    removeLibraryItem(library, movie);
+    expect(library.map((item) => item.id), ['series', 'season', 'episode']);
+    removeLibraryItem(library, series);
+    expect(library, isEmpty);
+  });
+  test('Delete item calls the Emby Items endpoint', () async {
+    final client = EmbyClient(
+      client: MockClient((request) async {
+        expect(request.method, 'DELETE');
+        expect(request.url.path, '/emby/Items/movie');
+        expect(request.headers['X-Emby-Token'], 'test');
+        return http.Response('', 204);
+      }),
+    );
+    client.base = Uri.parse('https://example.test/emby');
+    client.token = 'test';
+    client.userId = 'user';
+    await client.deleteItem('movie');
+    client.httpClient.close();
+  });
   test('Restores a saved session without a password', () {
     final client = EmbyClient();
     expect(

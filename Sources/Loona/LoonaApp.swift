@@ -575,6 +575,13 @@ struct LibraryView: View {
                                     remove: {
                                         store.removeLocal(item)
                                         if !detailRoutes.isEmpty { detailRoutes.removeLast() }
+                                    },
+                                    delete: {
+                                        Task {
+                                            if await store.deleteRemote(item), !detailRoutes.isEmpty {
+                                                detailRoutes.removeLast()
+                                            }
+                                        }
                                     })
                             }
                         case .embyPerson(let person):

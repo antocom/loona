@@ -272,6 +272,23 @@ ResumeTarget resumeContextTarget(double resume, List<SubtitleCue> cues) {
   return ResumeTarget(resume - 5, fromCue: false);
 }
 
+/// Automatic reopen attempts after a stream error before Loona shows a
+/// message. A dropped Wi-Fi connection or a stream closed by the server after
+/// a long pause can need more than one try.
+const int maxPlaybackRecoveryAttempts = 4;
+
+/// Delay before reopening a stream after an error; it grows with each attempt.
+Duration playbackRecoveryDelay(int attempt) {
+  final safe = attempt < 1 ? 1 : attempt;
+  return Duration(milliseconds: 400 + 400 * safe);
+}
+
+/// A direct stream is first reopened as it is. From the second attempt, and
+/// whenever the stream already comes from a transcode, Loona asks Emby for a
+/// transcode stream, which survives a dropped connection better.
+bool playbackRecoveryTranscodes(String method, int attempt) =>
+    method == 'Transcode' || attempt >= 2;
+
 /// Remembered audio/subtitle languages for a series or a genre.
 const String trackMemoryPrefix = 'trackMemory';
 

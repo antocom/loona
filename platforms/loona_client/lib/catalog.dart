@@ -251,6 +251,22 @@ List<LoonaItem> childrenOf(LoonaItem parent, List<LoonaItem> library) {
   return children;
 }
 
+/// Removes an item and its children (for Series and Season) from a library list.
+void removeLibraryItem(List<LoonaItem> library, LoonaItem target) {
+  library.removeWhere((entry) {
+    if (entry.id == target.id) return true;
+    if (target.type == 'Series') {
+      return text(entry.raw['SeriesId']) == target.id ||
+          text(entry.raw['ParentId']) == target.id;
+    }
+    if (target.type == 'Season') {
+      return text(entry.raw['SeasonId']) == target.id ||
+          text(entry.raw['ParentId']) == target.id;
+    }
+    return false;
+  });
+}
+
 class RemoteSubtitle {
   final String id, name, provider, language;
   final bool exact, hearingImpaired;
@@ -349,7 +365,7 @@ class EmbyClient {
 
   Map<String, String> get headers => {
     'X-Emby-Authorization':
-        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.9.5"',
+        'Emby Client="Loona", Device="Loona", DeviceId="$deviceId", Version="0.9.6"',
     if (token.isNotEmpty) 'X-Emby-Token': token,
   };
 
@@ -402,6 +418,12 @@ class EmbyClient {
     } else {
       await delete(path);
     }
+  }
+
+  /// Deletes an item from the Emby library, including its file on the server.
+  Future<void> deleteItem(String itemId) async {
+    if (itemId.isEmpty) throw const EmbyHttpError(400);
+    await delete('Items/$itemId');
   }
 
   Future<void> login(String address, String username, String password) async {

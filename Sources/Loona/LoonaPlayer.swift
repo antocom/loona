@@ -239,6 +239,9 @@ struct PlayerScreen: View {
     @State private var experienceVisible = false
     @State private var openMenu: PlayerMenu? = nil
     @State private var hiddenCursor = false
+    @State private var infoVisible = false
+    @State private var infoTab = 0
+    @State private var infoPeople: [EmbyPerson] = []
 
     private func reveal() {
         controlsVisible = true
@@ -387,6 +390,14 @@ struct PlayerScreen: View {
                 }
                 .padding(24)
             }
+            if infoVisible {
+                VStack {
+                    Spacer()
+                    infoPanel
+                }
+                .padding(.bottom, 24)
+                .zIndex(5)
+            }
         }
         .background(.black)
         .onContinuousHover { phase in
@@ -402,7 +413,8 @@ struct PlayerScreen: View {
             if hiddenCursor { NSCursor.unhide(); hiddenCursor = false }
         }
         .onExitCommand {
-            if experienceVisible { experienceVisible = false; reveal() }
+            if infoVisible { infoVisible = false; reveal() }
+            else if experienceVisible { experienceVisible = false; reveal() }
             else if openMenu != nil { openMenu = nil; reveal() }
             else { close() }
         }
@@ -412,7 +424,7 @@ struct PlayerScreen: View {
         .task(id: activity) {
             do { try await Task.sleep(nanoseconds: 3_500_000_000) } catch { return }
             if store.playbackPhase == .playing && !scrubbing && !volumeEditing && openMenu == nil &&
-                !subtitleSearchVisible && !subtitleSyncVisible && !subtitleStyleVisible && !experienceVisible {
+                !subtitleSearchVisible && !subtitleSyncVisible && !subtitleStyleVisible && !experienceVisible && !infoVisible {
                 controlsVisible = false
             }
         }
@@ -689,6 +701,94 @@ struct PlayerScreen: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
     }
 
+    private func openInfo() {
+        infoVisible = true
+        reveal()
+        guard let item = store.playingItem, item.isRemote else { return }
+        Task { @MainActor in
+            if let details = try? await store.emby.details(item) {
+                infoPeople = details.People ?? []
+            }
+        }
+    }
+
+    private func infoTabButton(_ title: String, index: Int) -> some View {
+        Button {
+            infoTab = index
+        } label: {
+            Text(title)
+                .font(.system(size: 13.5, weight: .bold))
+                .foregroundStyle(infoTab == index ? LoonaStyle.text : LoonaStyle.muted)
+                .padding(.horizontal, 18).padding(.vertical, 7)
+                .background(infoTab == index ? LoonaStyle.accent.opacity(0.28) : Color.clear,
+                            in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var infoPanel: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Trama e cast").font(.system(size: 20, weight: .bold)).foregroundStyle(LoonaStyle.text)
+                Spacer()
+                Button("Chiudi") { infoVisible = false; reveal() }
+            }
+            HStack(spacing: 6) {
+                infoTabButton("Trama", index: 0)
+                infoTabButton("Cast", index: 1)
+                Spacer()
+            }
+            .padding(4)
+            .background(.white.opacity(0.05), in: Capsule())
+            if infoTab == 0 {
+                ScrollView {
+                    Text((store.playingItem?.overview?.isEmpty == false)
+                         ? store.playingItem!.overview! : "Nessuna trama disponibile.")
+                        .font(.system(size: 14)).foregroundStyle(LoonaStyle.text.opacity(0.85))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 260)
+            } else if infoPeople.isEmpty {
+                Text("Nessun cast disponibile.")
+                    .font(.system(size: 13)).foregroundStyle(LoonaStyle.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 154), spacing: 10, alignment: .leading)],
+                              alignment: .leading, spacing: 10) {
+                        ForEach(infoPeople) { person in
+                            let role = CreditSource.emby(person).role
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(person.Name)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(LoonaStyle.text)
+                                    .lineLimit(2).multilineTextAlignment(.leading)
+                                if !role.isEmpty {
+                                    Text(role)
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(LoonaStyle.muted)
+                                        .lineLimit(2).multilineTextAlignment(.leading)
+                                }
+                            }
+                            .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.08)))
+                        }
+                    }
+                }
+                .frame(maxHeight: 260)
+            }
+        }
+        .padding(22)
+        .frame(width: 560)
+        .background(LoonaStyle.panel.opacity(0.98), in: RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.12)))
+        .shadow(color: .black.opacity(0.55), radius: 22, y: 10)
+    }
+
     private var bottomBar: some View {
         VStack(spacing: 12) {
             MoonSeekBar(store: store, chapters: store.chapters, scrubbing: $scrubbing, scrubTime: $scrubTime) { reveal() }
@@ -742,6 +842,9 @@ struct PlayerScreen: View {
                     PlayerIcon(symbol: "captions.bubble", label: "Sottotitoli", active: openMenu == .subtitles) {
                         openMenu = openMenu == .subtitles ? nil : .subtitles
                         reveal()
+                    }
+                    PlayerIcon(symbol: "info.circle", label: "Trama e cast", active: infoVisible) {
+                        openInfo()
                     }
                 }
             }

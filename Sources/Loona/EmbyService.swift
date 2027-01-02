@@ -21,7 +21,7 @@ final class EmbyService {
 
     private func request(_ url: URL, body: [String: Any]? = nil) throws -> URLRequest {
         var req = URLRequest(url: url)
-        req.setValue("Emby Client=\"Loona\", Device=\"Mac\", DeviceId=\"\(deviceID)\", Version=\"0.9.5\"", forHTTPHeaderField: "X-Emby-Authorization")
+        req.setValue("Emby Client=\"Loona\", Device=\"Mac\", DeviceId=\"\(deviceID)\", Version=\"0.9.6\"", forHTTPHeaderField: "X-Emby-Authorization")
         if !token.isEmpty { req.setValue(token, forHTTPHeaderField: "X-Emby-Token") }
         if let body {
             req.httpMethod = "POST"
@@ -502,6 +502,19 @@ final class EmbyService {
     func item(id: String) async throws -> MediaItem? {
         let data = try await send(endpoint("Users/\(userID)/Items/\(id)"))
         return try? JSONDecoder().decode(RemoteItem.self, from: data).item
+    }
+
+    func deleteItem(_ item: MediaItem) async throws {
+        let url = try endpoint("Items/\(item.id)")
+        var req = try request(url)
+        req.httpMethod = "DELETE"
+        let (_, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 401 { throw ClientError.sessionExpired }
+            if code == 403 { throw ClientError.message("Eliminazione non consentita per questo account Emby.") }
+            throw ClientError.message("Il server ha risposto con errore \(code).")
+        }
     }
 
     func setWatched(_ item: MediaItem, watched: Bool) async throws {

@@ -240,9 +240,11 @@ struct MediaDetailPage: View {
     let play: (Int?, Int?) -> Void
     let openSeason: () -> Void
     let remove: () -> Void
+    let delete: () -> Void
     @StateObject private var metadata = DetailMetadata()
     @AppStorage("tmdbAPIKey") private var tmdbKey = ""
     @State private var updatingWatched = false
+    @State private var confirmDelete = false
     @State private var trackOptions: EmbyService.TrackOptions?
     @State private var audioChoice: Int?
     @State private var subtitleChoice: Int = -1
@@ -307,6 +309,16 @@ struct MediaDetailPage: View {
             audioChoice = options.audio.first(where: { $0.id == savedAudio })?.id ?? options.defaultAudio
             let savedSubtitle = UserDefaults.standard.object(forKey: "subtitleTrack:\(item.id)") as? Int
             subtitleChoice = options.subtitles.contains(where: { $0.id == savedSubtitle }) ? (savedSubtitle ?? -1) : -1
+        }
+        .confirmationDialog(
+            "Eliminare «\(item.title)»?",
+            isPresented: $confirmDelete,
+            titleVisibility: .visible
+        ) {
+            Button("Elimina dalla libreria", role: .destructive, action: delete)
+            Button("Annulla", role: .cancel) {}
+        } message: {
+            Text("Il file viene rimosso dal server Emby e non si può recuperare.")
         }
     }
 
@@ -497,16 +509,20 @@ struct MediaDetailPage: View {
                       systemImage: item.watched ? "checkmark.circle.fill" : "checkmark.circle")
             }.buttonStyle(LoonaActionStyle())
                 .disabled(updatingWatched)
-            if (item.isRemote && item.canDownload) || !item.isRemote {
-                Menu {
-                    if item.isRemote && item.canDownload {
-                        Button("Scarica sul Mac") { Task { await store.download(item) } }.disabled(store.busy)
-                    }
-                    if !item.isRemote { Button("Rimuovi dalla libreria", role: .destructive, action: remove) }
-                } label: {
-                    Image(systemName: "ellipsis").padding(8)
-                }.menuStyle(.borderlessButton).fixedSize()
-            }
+            Menu {
+                if item.isRemote && item.canDownload {
+                    Button("Scarica sul Mac") { Task { await store.download(item) } }.disabled(store.busy)
+                }
+                if item.isRemote {
+                    Button("Elimina dalla libreria", role: .destructive) { confirmDelete = true }
+                        .disabled(store.busy)
+                } else {
+                    Button("Rimuovi dalla libreria", role: .destructive, action: remove)
+                }
+            } label: {
+                Image(systemName: "ellipsis").padding(8)
+            }.menuStyle(.borderlessButton).fixedSize()
+            .disabled(store.busy || updatingWatched)
         }
     }
 

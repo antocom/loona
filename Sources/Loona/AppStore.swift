@@ -254,6 +254,26 @@ final class AppStore: ObservableObject {
         } catch { self.error = error.localizedDescription }
     }
 
+    @discardableResult
+    func deleteRemote(_ item: MediaItem) async -> Bool {
+        guard item.isRemote else { return false }
+        busy = true
+        defer { busy = false }
+        do {
+            try await emby.deleteItem(item)
+            if playingItem?.id == item.id { stop() }
+            let remaining = LibraryCatalog.removing(item, from: remote)
+            let removedIDs = Set(remote.map(\.id)).subtracting(remaining.map(\.id))
+            remote = remaining
+            if let selected, removedIDs.contains(selected.id) { self.selected = nil }
+            notice = "Eliminato dalla libreria: \(item.title)"
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
     func play(_ item: MediaItem, forceTranscode: Bool = false,
               audioIndex: Int? = nil, subtitleIndex: Int? = nil, sourceID: String? = nil,
               retry: Bool = false) async {
